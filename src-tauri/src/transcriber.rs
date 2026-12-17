@@ -16,6 +16,9 @@ mod backend;
 #[cfg(windows)]
 #[path = "transcriber/nakuru.rs"]
 mod backend;
+#[cfg(target_os = "linux")]
+#[path = "transcriber/linux.rs"]
+mod backend;
 
 mod sounds;
 mod transcript;
@@ -27,6 +30,8 @@ use transcript::{Part, Transcript};
 pub struct TranscriptProgress {
     through: f64,
     duration: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
 }
 
 #[derive(Serialize)]
@@ -80,6 +85,7 @@ pub fn sasayaki_load_transcript(app: AppHandle, id: String) -> Option<Transcript
     Some(TranscriptProgress {
         through: saved.through,
         duration: saved.duration,
+        model: saved.model,
     })
 }
 
@@ -102,8 +108,11 @@ pub async fn sasayaki_transcribe(
     id: String,
     path: String,
     performance: i32,
+    merge_short_cues: Option<usize>,
+    model: Option<String>,
     on_progress: Channel<Progress>,
 ) -> Result<(), String> {
+    let model = cfg!(target_os = "linux").then(|| model.unwrap_or_else(|| "parakeet".into()));
     let cancel = CancellationToken::new();
     {
         let mut running = RUNNING.lock().unwrap();
@@ -123,13 +132,20 @@ pub async fn sasayaki_transcribe(
     sasayaki::save_sasayaki_playback(&playback, &root).ok();
 
     let transcript_path = root.join(TRANSCRIPT_FILE);
-    let mut transcript = Transcript::open(&transcript_path, duration)?;
+    let mut transcript = Transcript::open(&transcript_path, duration, model.clone())?;
 
     progress(Progress::Transcribing {
         through: transcript.through,
         duration,
         remaining: None,
     });
+    // Linux: the saved tail lets the resumed transcription drop words it hears again.
+    #[cfg(target_os = "linux")]
+    let resume_tokens = transcript.main_tokens();
+    #[cfg(target_os = "linux")]
+    let audio = audio
+        .resuming_after(&resume_tokens, transcript.through)
+        .with_model(model.as_deref().unwrap_or_default());
     if !transcript.is_complete() {
         let (sender, mut events) = mpsc::unbounded_channel();
         #[cfg(target_os = "macos")]
@@ -205,6 +221,7 @@ pub async fn sasayaki_transcribe(
     progress(Progress::Aligning);
     let book = app.clone();
     let measuring = cancel.clone();
+    let merge_short_cues = merge_short_cues.unwrap_or(1);
     let (source, transcript, mut tokens, mut result) =
         tauri::async_runtime::spawn_blocking(move || {
             let source = sasayaki::build_source(&book, &id)?;
@@ -218,6 +235,7 @@ pub async fn sasayaki_transcribe(
                 &source,
                 &tokens,
                 transcript.sounds.as_deref().unwrap_or_default(),
+                merge_short_cues,
             );
             Ok::<_, String>((source, transcript, tokens, result))
         })
@@ -277,7 +295,7 @@ pub async fn sasayaki_transcribe(
             let sounds = transcript.sounds.as_deref().unwrap_or_default();
             if transcript.rechecks().next().is_some() {
                 transcript.apply_rechecks(&mut tokens);
-                result = aligner::align(&source, &tokens, sounds);
+                result = aligner::align(&source, &tokens, sounds, merge_short_cues);
             }
             aligner::fill_gaps(&mut result, &source, &tokens, sounds);
             result

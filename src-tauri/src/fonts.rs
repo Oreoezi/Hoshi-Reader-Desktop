@@ -149,6 +149,13 @@ fn weights(name: &str, file: Option<&Path>) -> Option<Weights> {
     Some(result)
 }
 
+#[cfg(target_os = "linux")]
+fn weights(_name: &str, _file: Option<&Path>) -> Option<Weights> {
+    // Keep saved font-weight choices intact; the UI hides the selector when weights
+    // cannot be enumerated on this platform.
+    None
+}
+
 #[cfg(windows)]
 fn weights(name: &str, file: Option<&Path>) -> windows::core::Result<Weights> {
     use windows::Win32::Graphics::DirectWrite::*;

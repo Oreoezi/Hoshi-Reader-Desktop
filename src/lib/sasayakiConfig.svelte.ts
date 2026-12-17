@@ -19,6 +19,8 @@ export type SasayakiConfig = {
   sasayakiDarkUnderlineColor: string;
   sasayakiAudioFormat: "mp3" | "opus";
   sasayakiTranscriptionPerformance: number;
+  sasayakiMergeShortCues: number;
+  sasayakiTranscriptionModel: "parakeet" | "reazonspeech";
 };
 
 const defaults: SasayakiConfig = {
@@ -40,6 +42,8 @@ const defaults: SasayakiConfig = {
   sasayakiDarkUnderlineColor: "#ffffffff",
   sasayakiAudioFormat: "mp3",
   sasayakiTranscriptionPerformance: 1,
+  sasayakiMergeShortCues: 1,
+  sasayakiTranscriptionModel: "parakeet",
 };
 
 const store = persisted<SasayakiConfig>("sasayaki.config", defaults);

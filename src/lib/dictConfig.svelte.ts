@@ -23,6 +23,8 @@ export type DictConfig = {
   scanNonJapaneseText: boolean;
   useHachidori: boolean;
   hachidoriAddress: string;
+  useYomitanApi: boolean;
+  yomitanApiUrl: string;
   maxResults: number;
   scanLength: number;
   frequencySortOrder: FrequencySortOrder;
@@ -51,6 +53,8 @@ const defaults: DictConfig = {
   scanNonJapaneseText: true,
   useHachidori: false,
   hachidoriAddress: "127.0.0.1",
+  useYomitanApi: true,
+  yomitanApiUrl: "http://127.0.0.1:19633",
   maxResults: 16,
   scanLength: 16,
   frequencySortOrder: "Auto",
@@ -76,6 +80,14 @@ const store = persisted<DictConfig>("dict.config", defaults);
 
 export const dictConfig = store.config;
 export const saveDictConfig = store.save;
+
+try {
+  const saved = JSON.parse(localStorage.getItem("dict.config") ?? "null");
+  if (saved && !Object.hasOwn(saved, "useYomitanApi")) {
+    dictConfig.useYomitanApi = !dictConfig.useHachidori;
+    store.save();
+  }
+} catch {}
 
 export function frequencySortDictionary() {
   return dictConfig.useHachidori ? dictConfig.hachidoriFrequencySortDictionary : dictConfig.frequencySortDictionary;

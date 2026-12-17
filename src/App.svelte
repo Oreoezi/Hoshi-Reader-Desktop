@@ -6,6 +6,7 @@
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { FolderCog } from "@lucide/svelte";
   import { chromeOverride, chromeTheme } from "./lib/theme.svelte";
+  import { isLinux } from "./lib/platform";
   import Bookshelf from "./lib/Bookshelf.svelte";
   import DictionarySearch from "./lib/DictionarySearch.svelte";
   import Statistics from "./lib/Statistics.svelte";
@@ -65,12 +66,16 @@
   let books = $state<BookMetadata[]>([]);
   let current = $state<OpenedBook | null>(null);
   let view = $state<AppView>("books");
+  let dictionaryVisited = $state(false);
   let source = $state<ShelfSource>({ kind: "home" });
   let settingsTab = $state<SettingsTab>("dictionaries");
   let manageShelves = $state<ReturnType<typeof ManageShelves>>();
 
   const hasSource = $derived(view === "books" || view === "settings");
   const bookSeries = $derived(shellConfig.showSeries ? series(books, seriesStore.names) : []);
+  $effect(() => {
+    if (view === "dictionary") dictionaryVisited = true;
+  });
   const bookAuthors = $derived(shellConfig.showAuthors ? authors(books) : []);
   const bookShelves = $derived(
     shelves.list
@@ -120,10 +125,23 @@
     if (errors.length) await message(errors.join("\n"), { title: "Error", kind: "error" });
   }
 
+  // Linux: "System" would otherwise always be light (see appimage_theme.rs), so the desktop's
+  // color scheme is passed on explicitly. Re-read when the window gets focus, so switching
+  // the desktop between light and dark is picked up. null when the desktop states none.
+  let desktopScheme = $state<"light" | "dark" | null>(null);
+  if (isLinux) {
+    const readDesktopScheme = () =>
+      invoke<"light" | "dark" | null>("desktop_color_scheme").then((s) => (desktopScheme = s)).catch(() => {});
+    readDesktopScheme();
+    getCurrentWindow().onFocusChanged(({ payload: focused }) => {
+      if (focused) readDesktopScheme();
+    });
+  }
+
   $effect(() => {
     document.documentElement.dataset.theme = chromeTheme(!!current);
     const scheme = chromeOverride();
-    getCurrentWindow().setTheme(scheme);
+    getCurrentWindow().setTheme(scheme ?? desktopScheme);
     invoke("set_menu_theme", { dark: scheme && scheme === "dark" });
   });
 
@@ -431,7 +449,10 @@
         />
       {/if}
       <div class="absolute inset-0 {view === 'dictionary' ? '' : 'invisible'}" inert={view !== "dictionary"}>
-        <DictionarySearch active={view === "dictionary"} />
+        {#if dictionaryVisited || view === "dictionary"}
+          <!-- Keep search state after first use, without creating a hidden iframe at startup. -->
+          <DictionarySearch active={view === "dictionary"} />
+        {/if}
       </div>
     </main>
   </div>

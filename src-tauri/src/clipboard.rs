@@ -1,5 +1,4 @@
-#[tauri::command]
-pub fn clipboard_text(since: Option<i64>) -> (i64, Option<String>) {
+fn read(since: Option<i64>) -> (i64, Option<String>) {
     let count = change_count();
     let text = if since.is_some_and(|since| since != count) {
         text()
@@ -7,6 +6,44 @@ pub fn clipboard_text(since: Option<i64>) -> (i64, Option<String>) {
         None
     };
     (count, text)
+}
+
+#[cfg(not(target_os = "linux"))]
+#[tauri::command]
+pub fn clipboard_text(since: Option<i64>) -> (i64, Option<String>) {
+    read(since)
+}
+
+// Linux: reading the clipboard asks its owner to send the data. When the owner is
+// this app (text copied inside Hoshi, e.g. from a definition), GTK's main thread has
+// to answer that request, so the read must not run on the main thread, where
+// synchronous commands run: the app froze and aborted. Read on a blocking worker
+// instead; a read that does not finish in time only pauses the clipboard monitor.
+#[cfg(target_os = "linux")]
+#[tauri::command]
+pub async fn clipboard_text(since: Option<i64>) -> (i64, Option<String>) {
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::time::Duration;
+
+    static READING: AtomicBool = AtomicBool::new(false);
+    let unchanged = || {
+        (
+            since.unwrap_or_else(|| LAST_COUNT.load(Ordering::Relaxed)),
+            None,
+        )
+    };
+    if READING.swap(true, Ordering::AcqRel) {
+        return unchanged();
+    }
+    let task = tauri::async_runtime::spawn_blocking(move || {
+        let result = read(since);
+        READING.store(false, Ordering::Release);
+        result
+    });
+    match tokio::time::timeout(Duration::from_secs(2), task).await {
+        Ok(Ok(result)) => result,
+        _ => unchanged(),
+    }
 }
 
 #[cfg(target_os = "macos")]
@@ -84,4 +121,43 @@ fn text() -> Option<String> {
         CloseClipboard();
         text
     }
+}
+
+// Linux has no clipboard change counter, so the "count" is a hash of the current
+// text and the text read for it is cached for the `text()` call that follows.
+// A read that fails or finds no text keeps the previous count: Wayland/X11 reads
+// can fail transiently, and counting that as a change made the next good read
+// look like a new copy, re-running the lookup every few polls and resetting the
+// dictionary pane to its first word.
+// Limitation: copying the same text twice in a row is not seen as a change.
+#[cfg(target_os = "linux")]
+static LAST_TEXT: std::sync::Mutex<Option<String>> = std::sync::Mutex::new(None);
+
+#[cfg(target_os = "linux")]
+static LAST_COUNT: std::sync::atomic::AtomicI64 = std::sync::atomic::AtomicI64::new(0);
+
+#[cfg(target_os = "linux")]
+fn change_count() -> i64 {
+    use std::hash::{Hash, Hasher};
+    use std::sync::atomic::Ordering;
+
+    let current = arboard::Clipboard::new()
+        .and_then(|mut clipboard| clipboard.get_text())
+        .ok()
+        .filter(|text| !text.is_empty());
+    let Some(current) = current else {
+        *LAST_TEXT.lock().unwrap() = None;
+        return LAST_COUNT.load(Ordering::Relaxed);
+    };
+    let mut hasher = std::collections::hash_map::DefaultHasher::new();
+    current.hash(&mut hasher);
+    let count = (hasher.finish() >> 1) as i64;
+    LAST_COUNT.store(count, Ordering::Relaxed);
+    *LAST_TEXT.lock().unwrap() = Some(current);
+    count
+}
+
+#[cfg(target_os = "linux")]
+fn text() -> Option<String> {
+    LAST_TEXT.lock().unwrap().take()
 }

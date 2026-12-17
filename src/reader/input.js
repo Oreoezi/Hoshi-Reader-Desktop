@@ -28,7 +28,8 @@ window.hoshiInput = (function () {
         clickZone: 0,
         trackMouse: false,
         setupImages,
-        setupImage
+        setupImage,
+        paginated: false,
     };
 
     let scanKeyHeld = false;
@@ -422,6 +423,11 @@ window.hoshiInput = (function () {
 
         return Promise.all(loads).then(() => new Promise(resolve => setTimeout(resolve, 50)));
     }
+
+    window.hoshiTouch.install(document, {
+        enabled: () => input.paginated,
+        onSwipe: side => post({ hoshi: 'touch-turn', side }),
+    });
 
     document.addEventListener('contextmenu', onContextMenu);
     document.addEventListener('mousemove', onMouseMove, true);

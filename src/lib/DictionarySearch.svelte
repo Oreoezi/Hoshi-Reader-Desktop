@@ -23,6 +23,7 @@
     id: string;
     entries: LookupEntry[];
     styles: Record<string, string>;
+    source: LookupResponse["source"];
     placement: PopupPlacement;
     sentence: string;
     clozeOffset: number | null;
@@ -34,6 +35,7 @@
   let searchText = $state("");
   let entries = $state<LookupEntry[]>([]);
   let styles = $state<Record<string, string>>({});
+  let lookupSource = $state<LookupResponse["source"]>("local");
   let popups = $state<PopupInstance[]>([]);
   let popupAnki = $state<PopupAnkiConfig | null>(null);
   let importedFonts = $state<FontInfo[]>([]);
@@ -51,6 +53,8 @@
       scanLength: dictConfig.scanLength,
       frequencySortOrder: dictConfig.frequencySortOrder,
       frequencySortDictionary: frequencySortDictionary(),
+      useYomitanApi: dictConfig.useYomitanApi,
+      yomitanApiUrl: dictConfig.yomitanApiUrl,
     });
   }
 
@@ -68,6 +72,7 @@
     searchText = "";
     entries = [];
     styles = {};
+    lookupSource = "local";
   }
 
   function closePopups(keep = 0) {
@@ -91,6 +96,7 @@
     searchText = trimmed;
     entries = response.entries;
     styles = response.styles;
+    lookupSource = response.source;
   }
 
   function clearResults() {
@@ -101,6 +107,7 @@
   async function paneRedirect(text: string): Promise<LookupResponse> {
     closePopups();
     const response = await lookup(text);
+    lookupSource = response.source;
     if (response.entries.length) {
       clozeOffset = searchText.endsWith(text) ? searchText.length - text.length : null;
     }
@@ -108,7 +115,11 @@
   }
 
   function redirectKanji(character: string): Promise<KanjiResponse | null> {
-    return invoke<KanjiResponse | null>("lookup_kanji", { character });
+    return invoke<KanjiResponse | null>("lookup_kanji", {
+      character,
+      useYomitanApi: dictConfig.useYomitanApi,
+      yomitanApiUrl: dictConfig.yomitanApiUrl,
+    });
   }
 
   async function openPopup(
@@ -141,6 +152,7 @@
         id: popups[index + 1]?.id ?? crypto.randomUUID(),
         entries: response.entries,
         styles: response.styles,
+        source: response.source,
         placement: placePopup(screenRect),
         sentence: sentence ?? (index < 0 ? searchText : popups[index].sentence),
         clozeOffset: sentence !== null ? offset : index < 0 ? clozeOffset : popups[index].clozeOffset,
@@ -161,6 +173,8 @@
         clozeOffset: offset,
         documentTitle: null,
         bookId: null,
+        useYomitanApi: dictConfig.useYomitanApi,
+        yomitanApiUrl: dictConfig.yomitanApiUrl,
       },
       slotIndex: Number(content.slotIndex) || 0,
     });
@@ -183,8 +197,11 @@
         const [count, text]: [number, string | null] = await invoke("clipboard_text", { since });
         if (stopped) return;
         since = count;
-        if (text?.trim()) {
-          query = text.trim();
+        const copied = text?.trim();
+        // Skip text that is already the current search: re-running the lookup
+        // would reset the pane and drop whatever word the user clicked in it.
+        if (copied && copied !== searchText) {
+          query = copied;
           runLookup();
         }
         await new Promise((resolve) => setTimeout(resolve, 300));
@@ -284,6 +301,7 @@
       bind:this={paneView}
       {entries}
       {styles}
+      source={lookupSource}
       fonts={importedFonts}
       anki={popupAnki}
       dict={dictConfig}
@@ -317,6 +335,7 @@
     bind:this={popupViews[i]}
     entries={popup.entries}
     styles={popup.styles}
+    source={popup.source}
     fonts={importedFonts}
     anki={popupAnki}
     dict={dictConfig}

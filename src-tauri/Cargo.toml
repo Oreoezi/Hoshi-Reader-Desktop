@@ -52,6 +52,15 @@ discord-rich-presence = "1.1"
 objc2 = "0.6"
 apple-native-keyring-store = { version = "1", features = ["keychain"] }
 
+[target.'cfg(target_os = "linux")'.dependencies]
+# Sasayaki transcription (feature "transcription"): offline speech recognition
+sherpa-onnx = { version = "1.13.8", optional = true }
+zbus-secret-service-keyring-store = { version = "1", features = ["rt-async-io-crypto-rust"] }
+arboard = { version = "3.6", default-features = false, features = ["wayland-data-control"] }
+# Wayland: anchor context menus to our own window (see context_menu.rs)
+gtk = "0.18"
+symphonia = { version = "0.5", default-features = false, features = ["aac", "alac", "flac", "isomp4", "mkv", "mp3", "ogg", "pcm", "vorbis", "wav"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61", features = [
     "Win32_Foundation",
@@ -74,6 +83,11 @@ windows = { version = "0.62", features = [
 ] }
 windows-native-keyring-store = "1"
 libloading = "0.9"
+
+[features]
+default = ["transcription"]
+# Linux: on-device Sasayaki transcription (sherpa-onnx + parakeet or ReazonSpeech). No effect on macOS/Windows.
+transcription = ["dep:sherpa-onnx"]
 
 [profile.dev.package."*"]
 opt-level = 2

@@ -186,6 +186,7 @@ export type LookupEntry = Record<string, unknown> & { matched: string };
 export type LookupResponse = {
   entries: LookupEntry[];
   styles: Record<string, string>;
+  source: "local" | "hachidori" | "yomitan";
 };
 
 export type KanjiEntry = {

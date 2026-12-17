@@ -3,6 +3,7 @@
   import { invoke } from "@tauri-apps/api/core";
   import { listen } from "@tauri-apps/api/event";
   import { Menu } from "@tauri-apps/api/menu";
+  import { showContextMenu } from "./contextMenu";
   import { getCurrentWindow } from "@tauri-apps/api/window";
   import { message, open, save } from "@tauri-apps/plugin-dialog";
   import {
@@ -497,6 +498,7 @@
     id: string;
     entries: LookupEntry[];
     styles: Record<string, string>;
+    source: LookupResponse["source"];
     placement: PopupPlacement;
     anchor: SelectionRect | null;
     anchorVertical: boolean;
@@ -620,6 +622,7 @@
         id: popups[0]?.id ?? crypto.randomUUID(),
         entries: response.entries,
         styles: response.styles,
+        source: response.source,
         placement,
         anchor,
         anchorVertical,
@@ -665,6 +668,7 @@
         id: popups[index + 1]?.id ?? crypto.randomUUID(),
         entries: response.entries,
         styles: response.styles,
+        source: response.source,
         placement,
         anchor: screenRect,
         anchorVertical: false,
@@ -684,11 +688,17 @@
       scanLength: dictConfig.scanLength,
       frequencySortOrder: dictConfig.frequencySortOrder,
       frequencySortDictionary: frequencySortDictionary(),
+      useYomitanApi: dictConfig.useYomitanApi,
+      yomitanApiUrl: dictConfig.yomitanApiUrl,
     });
   }
 
   function redirectKanji(character: string): Promise<KanjiResponse | null> {
-    return invoke<KanjiResponse | null>("lookup_kanji", { character });
+    return invoke<KanjiResponse | null>("lookup_kanji", {
+      character,
+      useYomitanApi: dictConfig.useYomitanApi,
+      yomitanApiUrl: dictConfig.yomitanApiUrl,
+    });
   }
 
   function mineEntry(content: MineContent, popup: PopupInstance): Promise<boolean> {
@@ -703,6 +713,8 @@
         sasayakiCueText: popup.sasayakiCue?.text ?? null,
         sasayakiCueOffset: popup.sasayakiCueOffset,
         sasayakiAudioFormat: sasayakiConfig.sasayakiAudioFormat,
+        useYomitanApi: dictConfig.useYomitanApi,
+        yomitanApiUrl: dictConfig.yomitanApiUrl,
       },
       slotIndex: Number(content.slotIndex) || 0,
     });
@@ -817,6 +829,7 @@
 
   let statsDialog = $state<HTMLDialogElement>();
   let galleryDialog = $state<HTMLDialogElement>();
+  let galleryOpen = $state(false);
   let carouselEl = $state<HTMLDivElement>();
   let thumbStripEl = $state<HTMLDivElement>();
   const galleryImages = $derived(bookInfo.images ?? []);
@@ -836,6 +849,7 @@
       .then((bitmap) => {
         const canvas = new OffscreenCanvas(bitmap.width, bitmap.height);
         canvas.getContext("2d")!.drawImage(bitmap, 0, 0);
+        bitmap.close();
         return canvas.convertToBlob();
       });
     try {
@@ -1271,7 +1285,7 @@
         action: () => source.postMessage({ hoshi: "create-highlight", id: crypto.randomUUID().toUpperCase(), color }, "*"),
       })) },
     ] });
-    await menu.popup();
+    await showContextMenu(menu);
   }
 
   function removeHighlight(highlight: BookHighlight) {
@@ -1358,9 +1372,12 @@
     const i = url ? galleryImages.findIndex((image) => new URL(schemeUrl("book", `${id}/${encodeURI(image)}`)).href === url) : galleryIndex;
     directImage = i < 0 ? url! : null;
     closePopups();
+    galleryIndex = Math.max(i, 0);
+    galleryOpen = true;
     galleryDialog?.showModal();
     await tick();
     galleryGoTo(Math.max(i, 0));
+    thumbStripEl?.children[galleryIndex]?.scrollIntoView({ block: "nearest" });
   }
 
   function confirmJumpTo() {
@@ -1501,6 +1518,10 @@
         if (pressDismissed || m.dismissed) break;
         if (m.edge) postTurn((m.edge === "right") !== (vertical && hotkeyConfig.reversePageVertical) ? "forward" : "backward");
         else if (readerConfig.paragraphMode && readerConfig.clickToAdvance) postTurn("forward");
+        break;
+      case "touch-turn":
+        closePopups();
+        postTurn((m.side === "right") === (vertical && hotkeyConfig.reversePageVertical) ? "forward" : "backward");
         break;
       case "press":
         pressDismissed = popups.length > 0 || readerPanel !== null || showBar;
@@ -2024,7 +2045,7 @@
       {@const top = Math.round((frameHeight * effectivePadding(readerConfig.verticalPadding, readerConfig.maxHeight, frameHeight)) / 200)}
       {@const size = Math.max(11, Math.round(readerConfig.fontSize * 0.6))}
       {@const underButtons = macChrome && top + chromeInset / 2 - size / 2 < windowButtonsBottom}
-      {@const textStyle = `font: ${size}px "${readerConfig.selectedFont}", "Hiragino Mincho ProN", "Yu Mincho", serif${readerInfo ? `; color: ${readerInfo}` : ""}`}
+      {@const textStyle = `font: ${size}px "${readerConfig.selectedFont}", "Hiragino Mincho ProN", "Yu Mincho", "Noto Serif CJK JP", serif${readerInfo ? `; color: ${readerInfo}` : ""}`}
       <span
         class="pointer-events-none absolute z-20 flex h-7 max-w-[40%] items-center gap-[1em] text-base-content/60 transition-opacity duration-200"
         class:opacity-0={resizing}
@@ -2279,7 +2300,8 @@
     </form>
   </dialog>
 
-  <dialog class="modal" bind:this={galleryDialog} onclose={() => galleryViews[galleryIndex]?.reset(false)}>
+  <dialog class="modal" bind:this={galleryDialog} onclose={() => { galleryOpen = false; }}>
+    {#if galleryOpen}
     <div
       class="modal-box relative flex h-screen max-h-none w-screen max-w-none flex-col overflow-hidden rounded-none bg-base-100/95 p-0 backdrop-blur-lg"
     >
@@ -2344,7 +2366,9 @@
           >
             {#each displayedImages as image, i (image)}
               <div class="carousel-item h-full w-full items-center justify-center">
-                <ZoomableImage src={image} active={i === galleryIndex} bind:this={galleryViews[i]} />
+                {#if Math.abs(i - galleryIndex) <= 1}
+                  <ZoomableImage src={image} active={i === galleryIndex} bind:this={galleryViews[i]} />
+                {/if}
               </div>
             {/each}
           </div>
@@ -2356,6 +2380,7 @@
         </div>
       {/if}
     </div>
+    {/if}
   </dialog>
 
   {#each popups as popup, i (popup.id)}
@@ -2363,6 +2388,7 @@
       bind:this={popupViews[i]}
       entries={popup.entries}
       styles={popup.styles}
+      source={popup.source}
       fonts={importedFonts}
       anki={popupAnki}
       dict={dictConfig}

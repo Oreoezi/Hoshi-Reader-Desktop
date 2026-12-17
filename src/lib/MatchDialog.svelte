@@ -1,7 +1,7 @@
 <script lang="ts">
   import { Channel, invoke } from "@tauri-apps/api/core";
   import { ask, open } from "@tauri-apps/plugin-dialog";
-  import { isWindows } from "./platform";
+  import { isLinux, isWindows } from "./platform";
   import { sasayakiConfig, saveSasayakiConfig } from "./sasayakiConfig.svelte";
   import type { BookInfo, SasayakiMatchData, SasayakiPlayback } from "./types";
 
@@ -10,7 +10,7 @@
     | { state: "transcribing"; through: number; duration: number; remaining: number | null }
     | { state: "rechecking"; done: number; total: number; remaining: number | null }
     | { state: "aligning" };
-  type Transcript = { through: number; duration: number };
+  type Transcript = { through: number; duration: number; model?: string };
 
   let { onMatched }: { onMatched: () => void } = $props();
 
@@ -29,8 +29,35 @@
 
   const canTranscribe = $derived(transcriberStatus === "available");
   const file = $derived(useAudio ? audioFile : subtitleFile);
+  // Linux build (0019): the speech model. A saved transcription of the other model is
+  // started over; one saved without a model was made by ReazonSpeech (earlier builds).
+  const MODELS = [
+    {
+      id: "parakeet",
+      label: "parakeet",
+      description:
+        "NVIDIA parakeet-tdt_ctc-0.6b-ja. Hears more of the text (names, short phrases after a pause) and writes words in kanji like the book, so more of the book is matched. 630 MB download.",
+    },
+    {
+      id: "reazonspeech",
+      label: "ReazonSpeech",
+      description:
+        "ReazonSpeech k2 v2, the model Hoshi Reader uses on Android. Smaller (160 MB download) and about twice as fast, but more of the book stays unmatched: it drops some names and short phrases, and writes some words in kana (あした for 明日).",
+    },
+  ] as const;
+  const model = $derived(MODELS.find((entry) => entry.id === sasayakiConfig.sasayakiTranscriptionModel) ?? MODELS[0]);
+  const transcriptModel = $derived(
+    isLinux && transcript ? (MODELS.find((entry) => entry.id === (transcript?.model ?? "reazonspeech")) ?? null) : null,
+  );
+  const otherModel = $derived(transcriptModel !== null && transcriptModel.id !== model.id);
+  function setModel(id: (typeof MODELS)[number]["id"]) {
+    sasayakiConfig.sasayakiTranscriptionModel = id;
+    saveSasayakiConfig();
+  }
+
   const resumable = $derived(
     useAudio &&
+      !otherModel &&
       transcript !== null &&
       transcript.through > 0 &&
       !(transcript.duration > 0 && transcript.through + 1.5 >= transcript.duration),
@@ -68,6 +95,21 @@
     else subtitleFile = result;
   }
 
+  // Linux build (0018): 1 = upstream's cutting (it never makes a 1-character piece a cue).
+  const MAX_MERGE_SHORT_CUES = 6;
+  const MERGE_SHORT_CUES_HELP = [
+    "Joins very short bits of a sentence to the text next to them, so they don’t flash by as a line of their own. The number is the longest bit that gets joined, in characters (punctuation not counted).",
+    "1 (default): |だが、|それは無理だろう、|たぶん|。",
+    "≤ 2: |だが、それは無理だろう、|たぶん|。",
+    "≤ 3: |だが、それは無理だろう、たぶん|。",
+    "Applies on the next Match.",
+  ].join("\n");
+  const mergeShortCues = $derived(Math.min(MAX_MERGE_SHORT_CUES, Math.max(1, sasayakiConfig.sasayakiMergeShortCues)));
+  function setMergeShortCues(value: number) {
+    sasayakiConfig.sasayakiMergeShortCues = value;
+    saveSasayakiConfig();
+  }
+
   async function start() {
     isMatching = true;
     matchError = "";
@@ -78,9 +120,11 @@
           id: bookId,
           path: file,
           performance: sasayakiConfig.sasayakiTranscriptionPerformance,
+          mergeShortCues,
+          model: isLinux ? model.id : null,
           onProgress,
         });
-      else await invoke("sasayaki_match", { id: bookId, path: file });
+      else await invoke("sasayaki_match", { id: bookId, path: file, mergeShortCues });
       onMatched();
     } catch (e) {
       matchError = String(e);
@@ -185,6 +229,60 @@
           </div>
         </div>
       {/if}
+
+      {#if isLinux && useAudio}
+        <div class="flex flex-col gap-1.5">
+          <div class="flex items-center justify-between gap-3">
+            <span class="text-sm">Model</span>
+            <div class="join">
+              {#each MODELS as entry (entry.id)}
+                <button
+                  class="btn join-item btn-sm {model.id === entry.id ? 'btn-active' : ''}"
+                  disabled={isMatching}
+                  onclick={() => setModel(entry.id)}
+                >
+                  {entry.label}
+                </button>
+              {/each}
+            </div>
+          </div>
+          <span class="text-xs text-base-content/60">{model.description}</span>
+          {#if otherModel && transcriptModel}
+            <span class="text-xs text-warning">
+              The saved transcription was made with {transcriptModel.label}. Match transcribes the audio again with
+              {model.label}.
+            </span>
+          {/if}
+        </div>
+      {/if}
+
+      <div
+        class="flex items-center justify-between gap-3"
+        title={MERGE_SHORT_CUES_HELP}
+      >
+        <span class="text-sm">Merge short cues</span>
+        <div class="join">
+          <button
+            class="btn join-item btn-sm"
+            aria-label="Fewer characters"
+            disabled={isMatching || mergeShortCues <= 1}
+            onclick={() => setMergeShortCues(mergeShortCues - 1)}
+          >
+            −
+          </button>
+          <span class="btn join-item btn-sm pointer-events-none w-36 whitespace-nowrap tabular-nums">
+            ≤ {mergeShortCues} {mergeShortCues === 1 ? "char (default)" : "chars"}
+          </span>
+          <button
+            class="btn join-item btn-sm"
+            aria-label="More characters"
+            disabled={isMatching || mergeShortCues >= MAX_MERGE_SHORT_CUES}
+            onclick={() => setMergeShortCues(mergeShortCues + 1)}
+          >
+            +
+          </button>
+        </div>
+      </div>
 
       <div class="flex items-center justify-between gap-3">
         <span class="min-w-0 truncate text-sm">{file ? fileName(file) : "No file selected"}</span>

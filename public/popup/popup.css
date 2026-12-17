@@ -28,7 +28,7 @@ body {
     background-color: transparent;
     font-family: "Hiragino Sans", "Hiragino Kaku Gothic ProN", Arial, "Noto Sans JP", "Noto Sans CJK JP", "Meiryo", sans-serif !important;
     overscroll-behavior-y: contain;
-    touch-action: pan-y;
+    touch-action: pan-y pinch-zoom;
 }
 
 body {
@@ -97,6 +97,34 @@ body {
     gap: calc(6px * var(--popup-scale));
     margin-left: calc(6px * var(--popup-scale));
     margin-top: calc(12px * var(--popup-scale));
+}
+
+/* Hybrid laptops retain their mouse layout unless a touchscreen is present. */
+@media (any-pointer: coarse) {
+    .header-buttons {
+        gap: 6px;
+    }
+
+    .button-slot {
+        width: max(44px, calc(44px * var(--popup-scale))) !important;
+        height: max(44px, calc(44px * var(--popup-scale))) !important;
+        opacity: 1;
+    }
+
+    .action-bar button {
+        min-width: 44px;
+        min-height: 44px;
+    }
+
+    summary {
+        min-height: 44px;
+        padding-block: 8px;
+    }
+
+    .kanji-char {
+        display: inline-block;
+        padding: 4px 2px;
+    }
 }
 
 .button-slot {

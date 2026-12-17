@@ -1,6 +1,7 @@
 <script lang="ts">
   import { invoke } from "@tauri-apps/api/core";
   import { CheckMenuItem, Menu } from "@tauri-apps/api/menu";
+  import { showContextMenu } from "./contextMenu";
   import { Pause, Play, RotateCcw, StepForward } from "@lucide/svelte";
   import type {
     FontInfo,
@@ -21,6 +22,7 @@
   let {
     entries,
     styles,
+    source = "local",
     fonts,
     anki,
     dict,
@@ -51,6 +53,7 @@
   }: {
     entries: LookupEntry[];
     styles: Record<string, string>;
+    source?: LookupResponse["source"];
     fonts: FontInfo[];
     anki: PopupAnkiConfig | null;
     dict: DictConfig;
@@ -132,7 +135,7 @@
     const menu = await Menu.new({ items });
     menuOpen = true;
     try {
-      await menu.popup();
+      await showContextMenu(menu);
     } finally {
       menuOpen = false;
     }
@@ -159,6 +162,7 @@
             count: r.entries.length,
             entries: r.entries,
             styles: r.styles,
+            source: r.source,
           }),
         );
         break;
@@ -236,6 +240,7 @@
       hoshi: "show",
       entries: $state.snapshot(entries),
       styles: $state.snapshot(styles),
+      source,
       anki: anki ? $state.snapshot(anki) : null,
       dict: $state.snapshot(dict),
       popup: popupConfig(),
@@ -255,8 +260,8 @@
 <div
   data-theme={chromeTheme(false)}
   role="presentation"
-  onmouseenter={() => onHover(true)}
-  onmouseleave={() => menuOpen || onHover(false)}
+  onpointerenter={(e) => e.pointerType === "mouse" && onHover(true)}
+  onpointerleave={(e) => e.pointerType === "mouse" && !menuOpen && onHover(false)}
   class={fill
     ? "flex h-full w-full flex-col overflow-hidden"
     : `fixed flex flex-col overflow-hidden rounded-lg border border-base-content/30 shadow-md ${disableTransparency ? "bg-base-100" : "bg-base-100/45 backdrop-blur-2xl backdrop-saturate-150"}`}

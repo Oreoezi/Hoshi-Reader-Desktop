@@ -1,0 +1,92 @@
+<!doctype html>
+<meta charset="utf-8">
+<style>iframe { width: 500px; height: 650px; }</style>
+<iframe id="reader" src="/reader-test.html?mod=Shift&cl=left&sl=16"></iframe>
+<iframe id="popup" src="/public/popup/popup.html"></iframe>
+<script>
+const messages = [];
+const errors = [];
+addEventListener('message', e => {
+    messages.push({source: e.source, ...e.data});
+    if (e.data?.hoshi === 'popup-ready') {
+        e.source.postMessage({hoshi: 'ack'}, '*');
+        if (e.source === document.querySelector('#popup').contentWindow) {
+            e.source.postMessage({hoshi: 'popup-config', popup: {
+                scale: 1, actionBar: false, showClose: true, scanModifier: 'Shift',
+                scanDelay: 20, clickLookup: 'left', readerHotkeys: [], fonts: [],
+            }}, '*');
+        }
+    }
+});
+const pause = ms => new Promise(resolve => setTimeout(resolve, ms));
+function assert(ok, name) { if (!ok) throw new Error(name); }
+async function waitFor(fn) {
+    for (let i = 0; i < 100; i++) { if (fn()) return; await pause(50); }
+    throw new Error('Timed out waiting for frame scripts');
+}
+function point(element) {
+    const range = element.ownerDocument.createRange();
+    range.selectNodeContents(element);
+    if (element.firstChild?.nodeType === 3) range.setEnd(element.firstChild, 1);
+    const rect = range.getBoundingClientRect();
+    return {clientX: rect.left + rect.width / 2, clientY: rect.top + rect.height / 2};
+}
+function pointer(w, element, type, coords, extra = {}) {
+    element.dispatchEvent(new w.PointerEvent(type, {
+        bubbles: true, cancelable: true, pointerType: 'touch', pointerId: 1,
+        isPrimary: true, button: 0, ...coords, ...extra,
+    }));
+}
+function mouse(w, element, type, coords) {
+    return element.dispatchEvent(new w.MouseEvent(type, {
+        bubbles: true, cancelable: true, button: 0, detail: 1, ...coords,
+    }));
+}
+async function tap(w, element) {
+    const coords = point(element);
+    pointer(w, element, 'pointerdown', coords);
+    pointer(w, element, 'pointerup', coords);
+    for (const type of ['mousemove', 'mousedown', 'mouseup', 'click']) mouse(w, element, type, coords);
+    await pause(30);
+}
+addEventListener('load', async () => {
+    const passed = [];
+    try {
+        const r = document.querySelector('#reader').contentWindow;
+        const p = document.querySelector('#popup').contentWindow;
+        r.addEventListener('error', e => errors.push(e.message));
+        p.addEventListener('error', e => errors.push(e.message));
+        await waitFor(() => r.hoshiInput && p.hoshiSelection && p.popupClickLookup === 'left');
+        const word = r.document.querySelector('#word');
+        await tap(r, word);
+        assert(messages.filter(m => m.source === r && m.hoshi === 'selected').length === 1, 'one reader word lookup');
+        await tap(r, word);
+        assert(messages.some(m => m.source === r && m.hoshi === 'lookup-miss' && m.dismissed), 'repeated word dismisses');
+        assert(messages.filter(m => m.source === r && m.hoshi === 'selected').length === 1, 'no duplicate lookup');
+        passed.push('reader word lookup and repeated-tap dismissal');
+
+        await tap(r, r.document.querySelector('#link'));
+        assert(messages.filter(m => m.source === r && m.hoshi === 'link').length === 1, 'one routed link');
+        await tap(r, r.document.querySelector('#picture'));
+        assert(messages.filter(m => m.source === r && m.hoshi === 'open-image').length === 1, 'one image click');
+        passed.push('reader links and images');
+
+        for (const [side, delta] of [['left', -150], ['right', 150]]) {
+            const coords = point(word);
+            pointer(r, word, 'pointerdown', coords);
+            pointer(r, word, 'pointerup', {...coords, clientX: coords.clientX + delta});
+            await pause(20);
+            assert(messages.some(m => m.source === r && m.hoshi === 'touch-turn' && m.side === side), side + ' swipe');
+        }
+        passed.push('both reader swipe directions');
+
+        assert(p.popupClickLookup === 'left', 'popup receives existing click lookup setting');
+        passed.push('popup configuration remains unchanged');
+
+        assert(errors.length === 0, errors.join('; '));
+        await fetch('/results', {method: 'POST', body: JSON.stringify({passed, engine: navigator.userAgent})});
+    } catch (e) {
+        await fetch('/results', {method: 'POST', body: JSON.stringify({error: String(e) + ' ' + e.stack, errors, passed})});
+    }
+});
+</script>

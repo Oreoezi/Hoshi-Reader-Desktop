@@ -2,14 +2,21 @@ pub type Fallible<T = ()> = Result<T, Box<dyn std::error::Error + Send + Sync>>;
 
 mod aligner;
 mod anki;
+#[cfg(target_os = "linux")]
+mod appimage_theme;
 mod backup;
 mod book;
 mod clipboard;
+#[cfg(target_os = "linux")]
+mod close_watchdog;
+#[cfg(target_os = "linux")]
+mod context_menu;
 mod crash;
 mod css;
 mod dict;
 mod discord;
 mod fonts;
+mod furigana;
 mod hachidori;
 mod highlights;
 mod ime;
@@ -17,6 +24,8 @@ mod library;
 mod local_audio;
 #[cfg(windows)]
 mod media_controls;
+#[cfg(target_os = "linux")]
+mod media_server;
 mod menu_theme;
 mod pcm;
 mod sasayaki;
@@ -24,9 +33,13 @@ mod search;
 mod statistics;
 mod sync;
 mod transcriber;
+#[cfg(all(target_os = "linux", feature = "transcription"))]
+mod transcription;
 mod ttu_statistics;
 mod updater;
 mod wheel;
+#[cfg(target_os = "linux")]
+mod wheel_pixels;
 #[cfg(target_os = "macos")]
 mod writing_tools;
 
@@ -36,6 +49,8 @@ use dict::LookupState;
 static EXITING: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 
 pub fn run() {
+    #[cfg(target_os = "linux")]
+    appimage_theme::init();
     #[cfg(target_os = "macos")]
     writing_tools::disable();
     #[cfg(target_os = "macos")]
@@ -75,8 +90,9 @@ pub fn run() {
         })
         .register_asynchronous_uri_scheme_protocol("image", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
-            tauri::async_runtime::spawn_blocking(move || {
-                responder.respond(dict::image_protocol(&app, request));
+            let uri = request.uri().to_string();
+            tauri::async_runtime::spawn(async move {
+                responder.respond(dict::image_protocol(&app, &uri).await);
             });
         })
         .register_asynchronous_uri_scheme_protocol("audio", |ctx, request, responder| {
@@ -158,6 +174,10 @@ pub fn run() {
             transcriber::sasayaki_clear_transcript,
             transcriber::sasayaki_pause_transcription,
             transcriber::sasayaki_transcribe,
+            #[cfg(target_os = "linux")]
+            context_menu::popup_menu_at_pointer,
+            #[cfg(target_os = "linux")]
+            appimage_theme::desktop_color_scheme,
             #[cfg(windows)]
             media_controls::media_controls_metadata,
             #[cfg(windows)]
@@ -171,6 +191,7 @@ pub fn run() {
             dict::save_collapsed_dictionaries,
             dict::lookup,
             dict::lookup_kanji,
+            dict::test_yomitan_api,
             dict::list_hachidori_dictionaries,
             hachidori::set_hachidori,
             dict::import_dictionaries,
@@ -226,7 +247,13 @@ pub fn run() {
             )?;
             #[cfg(windows)]
             let builder = builder.additional_browser_args(media_controls::BROWSER_ARGS);
+            #[cfg(target_os = "linux")]
+            let builder = builder.initialization_script(media_server::init_script(app.handle()));
             let _window = builder.build()?;
+            #[cfg(target_os = "linux")]
+            wheel_pixels::install(&_window);
+            #[cfg(target_os = "linux")]
+            close_watchdog::install(&_window);
             #[cfg(windows)]
             media_controls::init(&_window).ok();
 
@@ -236,6 +263,10 @@ pub fn run() {
             Ok(())
         })
         .on_window_event(|_window, _event| {
+            #[cfg(target_os = "linux")]
+            if let tauri::WindowEvent::CloseRequested { .. } = _event {
+                close_watchdog::close_requested(_window);
+            }
             #[cfg(target_os = "macos")]
             if let tauri::WindowEvent::CloseRequested { api, .. } = _event {
                 use tauri::Emitter;

@@ -12,6 +12,7 @@ use sha1::{Digest, Sha1};
 use tauri::{AppHandle, Manager, State};
 
 use crate::dict;
+use crate::furigana;
 use crate::hachidori::Hachidori;
 use crate::library;
 use crate::local_audio;
@@ -295,6 +296,12 @@ pub struct MiningContext {
     pub sasayaki_cue_offset: Option<usize>,
     #[serde(default)]
     pub sasayaki_audio_format: SasayakiAudioFormat,
+    #[serde(default)]
+    pub use_yomitan_api: bool,
+    #[serde(default)]
+    pub yomitan_api_url: String,
+    #[serde(skip)]
+    sentence_furigana: furigana::Rendered,
 }
 
 #[derive(Deserialize)]
@@ -483,7 +490,9 @@ fn handlebar_to_value(
     match handlebar {
         "{expression}" => get("expression"),
         "{reading}" => get("reading"),
-        "{furigana}" => get("furigana"),
+        "{furigana}" => {
+            furigana::render(&furigana::distribute(&get("expression"), &get("reading"))).html
+        }
         "{furigana-plain}" => get("furiganaPlain"),
         "{glossary}" => get("glossary"),
         "{glossary-brief}" => strip_glossary_headers(&get("glossary")),
@@ -528,6 +537,8 @@ fn handlebar_to_value(
             let (p, b, s) = cloze_parts(&context.sentence, &get("matched"), context.cloze_offset);
             format!("{p}<b>{b}</b>{s}")
         }
+        "{sentence-furigana}" => context.sentence_furigana.html.clone(),
+        "{sentence-furigana-plain}" => context.sentence_furigana.plain.clone(),
         "{cloze-prefix}" => cloze_parts(&context.sentence, &get("matched"), context.cloze_offset).0,
         "{cloze-body}" => cloze_parts(&context.sentence, &get("matched"), context.cloze_offset).1,
         "{cloze-suffix}" => cloze_parts(&context.sentence, &get("matched"), context.cloze_offset).2,
@@ -660,7 +671,7 @@ fn field_template(note_type: &str) -> Option<Vec<(&'static str, &'static str)>> 
     match note_type {
         "Lapis" | "Kiku" => Some(vec![
             ("Expression", "{expression}"),
-            ("ExpressionFurigana", "{furigana-plain}"),
+            ("ExpressionFurigana", "{furigana}"),
             ("ExpressionReading", "{reading}"),
             ("ExpressionAudio", "{audio}"),
             ("SelectionText", "{popup-selection-text}"),
@@ -899,7 +910,7 @@ pub async fn anki_check_duplicates(
 pub async fn anki_mine(
     app: AppHandle,
     content: HashMap<String, String>,
-    context: MiningContext,
+    mut context: MiningContext,
     slot_index: usize,
 ) -> bool {
     let config = load_config(&app);
@@ -919,6 +930,47 @@ pub async fn anki_mine(
         .filter(|text| !text.is_empty());
 
     let single_glossaries = parse_single_glossaries(&content);
+
+    if format
+        .field_mappings
+        .values()
+        .chain(std::iter::once(&format.tags))
+        .any(|mapping| {
+            mapping.contains("{sentence-furigana}") || mapping.contains("{sentence-furigana-plain}")
+        })
+    {
+        let app = app.clone();
+        let matched = content
+            .get("matched")
+            .map(String::as_str)
+            .unwrap_or_default();
+        let (prefix, body, suffix) = cloze_parts(&context.sentence, matched, context.cloze_offset);
+        let expression = content.get("expression").cloned().unwrap_or_default();
+        let reading = content.get("reading").cloned().unwrap_or_default();
+        context.sentence_furigana = if context.use_yomitan_api {
+            dict::sentence_furigana_yomitan(
+                &context.yomitan_api_url,
+                &prefix,
+                &body,
+                &suffix,
+                &expression,
+                &reading,
+            )
+            .await
+            .unwrap_or_else(|_| {
+                furigana::sentence(&prefix, &body, &suffix, &expression, &reading, |_| None)
+            })
+        } else {
+            match tauri::async_runtime::spawn_blocking(move || {
+                dict::sentence_furigana(&app, &prefix, &body, &suffix, &expression, &reading)
+            })
+            .await
+            {
+                Ok(rendered) => rendered,
+                Err(_) => return false,
+            }
+        };
+    }
 
     let mut fields: HashMap<String, String> = HashMap::new();
     let mut audio_fields: Vec<String> = Vec::new();
@@ -1053,7 +1105,10 @@ pub async fn anki_mine(
             });
         if let Some((path, ext, bytes)) = cover {
             let filename = format!("hoshi_cover_{}.{ext}", sha1_hex(&bytes));
-            if local_anki(&config) {
+            // Linux: Anki is often a Flatpak or Snap whose sandbox cannot read the app's data
+            // folder, so AnkiConnect fails on the path with "[Errno 13] Permission denied".
+            // Send the bytes instead, as for a remote Anki (audio is always sent as data).
+            if local_anki(&config) && !cfg!(target_os = "linux") {
                 let path = path.to_string_lossy();
                 note["picture"] =
                     json!([{ "path": path, "filename": filename, "fields": picture_fields }]);
@@ -1239,4 +1294,34 @@ fn sha1_hex(bytes: &[u8]) -> String {
 
 fn base64(bytes: &[u8]) -> String {
     base64::engine::general_purpose::STANDARD.encode(bytes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn cloze_uses_utf16_offset_for_repeated_words_after_emoji() {
+        assert_eq!(
+            cloze_parts("🙂学校で学校へ行く", "学校", Some(5)),
+            ("🙂学校で".into(), "学校".into(), "へ行く".into())
+        );
+    }
+
+    #[test]
+    fn missing_cloze_keeps_the_entire_sentence() {
+        assert_eq!(
+            cloze_parts("学校へ行く", "違う言葉", Some(1)),
+            ("学校へ行く".into(), String::new(), String::new())
+        );
+    }
+
+    #[test]
+    fn mining_context_does_not_accept_untrusted_furigana_html() {
+        let context: MiningContext = serde_json::from_value(json!({
+            "sentence": "学校", "sentenceFurigana": { "html": "<script>bad</script>" }
+        }))
+        .unwrap();
+        assert!(context.sentence_furigana.html.is_empty());
+    }
 }

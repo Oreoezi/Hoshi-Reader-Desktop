@@ -12,6 +12,8 @@ use crate::sync::storage::write_atomic;
 struct Header {
     version: u32,
     duration: f64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    model: Option<String>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -77,6 +79,7 @@ enum Record {
 pub struct Transcript {
     pub duration: f64,
     pub through: f64,
+    pub model: Option<String>,
     parts: Vec<Part>,
     pub sounds: Option<Vec<Range<f64>>>,
 }
@@ -91,6 +94,7 @@ impl Transcript {
         }
         let mut transcript = Self {
             duration: header.duration,
+            model: header.model,
             ..Self::default()
         };
         for line in lines {
@@ -113,17 +117,22 @@ impl Transcript {
         Some(transcript)
     }
 
-    pub fn open(path: &Path, duration: f64) -> Result<Self, String> {
-        if let Some(saved) = Self::load(path).filter(|s| s.duration == duration) {
+    pub fn open(path: &Path, duration: f64, model: Option<String>) -> Result<Self, String> {
+        if let Some(saved) = Self::load(path)
+            .filter(|s| s.duration == duration)
+            .filter(|s| same_model(s.model.as_deref(), model.as_deref()))
+        {
             return Ok(saved);
         }
         let data = line(&Header {
             version: 1,
             duration,
+            model: model.clone(),
         })?;
         write_atomic(path, &data).map_err(|e| e.to_string())?;
         Ok(Self {
             duration,
+            model,
             ..Self::default()
         })
     }
@@ -178,10 +187,29 @@ impl Transcript {
     }
 }
 
+/// Earlier Linux transcripts were produced by ReazonSpeech before model choice was saved.
+fn same_model(saved: Option<&str>, requested: Option<&str>) -> bool {
+    saved.or(requested.map(|_| "reazonspeech")) == requested
+}
+
 fn line(value: &impl Serialize) -> Result<Vec<u8>, String> {
     let mut data = vec![b'\n'];
     serde_json::to_writer(&mut data, value).map_err(|e| e.to_string())?;
     Ok(data)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::same_model;
+
+    #[test]
+    fn transcripts_without_a_model_are_reazonspeech() {
+        assert!(same_model(None, Some("reazonspeech")));
+        assert!(!same_model(None, Some("parakeet")));
+        assert!(same_model(Some("parakeet"), Some("parakeet")));
+        assert!(!same_model(Some("parakeet"), Some("reazonspeech")));
+        assert!(same_model(None, None));
+    }
 }
 
 fn append(path: &Path, value: &impl Serialize) -> Result<(), String> {
