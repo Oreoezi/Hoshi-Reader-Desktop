@@ -302,6 +302,8 @@ struct DictionaryMedia {
     dictionary: String,
     path: String,
     filename: String,
+    #[serde(default)]
+    source: String,
 }
 
 static RE_GLOSSARY_HEADER: LazyLock<Regex> =
@@ -311,6 +313,15 @@ static RE_GLOSSARY_DICT_NAME: LazyLock<Regex> = LazyLock::new(|| {
 });
 static RE_SVG: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(?s)<svg\b.*?</svg>").unwrap());
 static RE_HANDLEBAR: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\{[^}]*\}").unwrap());
+
+fn escape_html(value: &str) -> String {
+    value
+        .replace('&', "&amp;")
+        .replace('<', "&lt;")
+        .replace('>', "&gt;")
+        .replace('"', "&quot;")
+        .replace('\'', "&#39;")
+}
 
 fn strip_glossary_headers(html: &str) -> String {
     RE_GLOSSARY_HEADER.replace_all(html, "$1").into_owned()
@@ -338,9 +349,22 @@ fn first_pitch_accent_graph(html: &str) -> String {
         .unwrap_or_default()
 }
 
-fn cloze_parts(sentence: &str, matched: &str, offset: Option<i64>) -> (String, String, String) {
+fn text_value(value: &str, as_html: bool) -> String {
+    if as_html {
+        escape_html(value)
+    } else {
+        value.to_string()
+    }
+}
+
+fn cloze_parts(
+    sentence: &str,
+    matched: &str,
+    offset: Option<i64>,
+    as_html: bool,
+) -> (String, String, String) {
     if matched.is_empty() {
-        return (sentence.to_string(), String::new(), String::new());
+        return (text_value(sentence, as_html), String::new(), String::new());
     }
     let byte_pos = offset
         .filter(|o| *o >= 0)
@@ -348,12 +372,12 @@ fn cloze_parts(sentence: &str, matched: &str, offset: Option<i64>) -> (String, S
         .filter(|&p| sentence[p..].starts_with(matched))
         .or_else(|| sentence.find(matched));
     if let Some(pos) = byte_pos {
-        let prefix = sentence[..pos].to_string();
-        let body = matched.to_string();
-        let suffix = sentence[pos + matched.len()..].to_string();
+        let prefix = text_value(&sentence[..pos], as_html);
+        let body = text_value(matched, as_html);
+        let suffix = text_value(&sentence[pos + matched.len()..], as_html);
         (prefix, body, suffix)
     } else {
-        (sentence.to_string(), String::new(), String::new())
+        (text_value(sentence, as_html), String::new(), String::new())
     }
 }
 
@@ -361,6 +385,7 @@ fn cue_cloze_parts(
     context: &MiningContext,
     cue_text: Option<&str>,
     matched: &str,
+    as_html: bool,
 ) -> (String, String, String) {
     match cue_text {
         Some(sentence) => {
@@ -368,9 +393,9 @@ fn cue_cloze_parts(
                 .sasayaki_cue_offset
                 .and_then(|i| sasayaki::RE_CHARACTER.find_iter(sentence).nth(i))
                 .map(|m| sentence[..m.start()].encode_utf16().count() as i64);
-            cloze_parts(sentence, matched, offset)
+            cloze_parts(sentence, matched, offset, as_html)
         }
-        None => cloze_parts(&context.sentence, matched, context.cloze_offset),
+        None => cloze_parts(&context.sentence, matched, context.cloze_offset, as_html),
     }
 }
 
@@ -416,8 +441,10 @@ fn handlebar_to_value(
     sasayaki_cue: Option<&str>,
     content: &HashMap<String, String>,
     single_glossaries: &HashMap<String, String>,
+    as_html: bool,
 ) -> String {
     let get = |k: &str| content.get(k).cloned().unwrap_or_default();
+    let text = |value: String| text_value(&value, as_html);
 
     if let Some(rest) = handlebar.strip_prefix("{single-glossary-") {
         let name = rest.trim_end_matches('}');
@@ -455,6 +482,7 @@ fn handlebar_to_value(
                 sasayaki_cue,
                 content,
                 single_glossaries,
+                as_html,
             )
         }
     };
@@ -466,6 +494,16 @@ fn handlebar_to_value(
             .cloned()
             .unwrap_or_else(|| resolve_fallback(&config.selected_glossary_fallback))
     };
+
+    let cloze = || {
+        cloze_parts(
+            &context.sentence,
+            &get("matched"),
+            context.cloze_offset,
+            as_html,
+        )
+    };
+    let cue_cloze = || cue_cloze_parts(context, sasayaki_cue, &get("matched"), as_html);
 
     let definition =
         |category: dict::DictionaryCategory| first_glossary(app, Some(category), single_glossaries);
@@ -481,10 +519,10 @@ fn handlebar_to_value(
     use dict::DictionaryCategory::{Bilingual, Monolingual};
 
     match handlebar {
-        "{expression}" => get("expression"),
-        "{reading}" => get("reading"),
+        "{expression}" => text(get("expression")),
+        "{reading}" => text(get("reading")),
         "{furigana}" => get("furigana"),
-        "{furigana-plain}" => get("furiganaPlain"),
+        "{furigana-plain}" => text(get("furiganaPlain")),
         "{glossary}" => get("glossary"),
         "{glossary-brief}" => strip_glossary_headers(&get("glossary")),
         "{glossary-no-dictionary}" => strip_dictionary_name(&get("glossary")),
@@ -519,34 +557,34 @@ fn handlebar_to_value(
         "{selected-glossary-brief}" => strip_glossary_headers(&selected_glossary()),
         "{selected-glossary-no-dictionary}" => strip_dictionary_name(&selected_glossary()),
         "{frequencies}" => get("frequenciesHtml"),
-        "{frequency-harmonic-rank}" => get("freqHarmonicRank"),
+        "{frequency-harmonic-rank}" => text(get("freqHarmonicRank")),
         "{pitch-accent-positions}" => get("pitchPositions"),
-        "{pitch-accent-categories}" => get("pitchCategories"),
+        "{pitch-accent-categories}" => text(get("pitchCategories")),
         "{pitch-accent-graphs}" => get("pitchAccentGraphs"),
         "{pitch-accent-graphs-first}" => first_pitch_accent_graph(&get("pitchAccentGraphs")),
         "{sentence}" => {
-            let (p, b, s) = cloze_parts(&context.sentence, &get("matched"), context.cloze_offset);
+            let (p, b, s) = cloze();
             format!("{p}<b>{b}</b>{s}")
         }
-        "{cloze-prefix}" => cloze_parts(&context.sentence, &get("matched"), context.cloze_offset).0,
-        "{cloze-body}" => cloze_parts(&context.sentence, &get("matched"), context.cloze_offset).1,
-        "{cloze-suffix}" => cloze_parts(&context.sentence, &get("matched"), context.cloze_offset).2,
+        "{cloze-prefix}" => cloze().0,
+        "{cloze-body}" => cloze().1,
+        "{cloze-suffix}" => cloze().2,
         "{sasayaki-cue}" => {
-            let (p, b, s) = cue_cloze_parts(context, sasayaki_cue, &get("matched"));
+            let (p, b, s) = cue_cloze();
             format!("{p}<b>{b}</b>{s}")
         }
-        "{sasayaki-cue-prefix}" => cue_cloze_parts(context, sasayaki_cue, &get("matched")).0,
-        "{sasayaki-cue-body}" => cue_cloze_parts(context, sasayaki_cue, &get("matched")).1,
-        "{sasayaki-cue-suffix}" => cue_cloze_parts(context, sasayaki_cue, &get("matched")).2,
+        "{sasayaki-cue-prefix}" => cue_cloze().0,
+        "{sasayaki-cue-body}" => cue_cloze().1,
+        "{sasayaki-cue-suffix}" => cue_cloze().2,
         "{popup-selection-text}" => {
             let selection = get("popupSelectionText");
             if selection.is_empty() {
                 resolve_fallback(&config.popup_selection_text_fallback)
             } else {
-                selection
+                text(selection)
             }
         }
-        "{document-title}" => context.document_title.clone().unwrap_or_default(),
+        "{document-title}" => text(context.document_title.clone().unwrap_or_default()),
         "{audio}" => get("audio"),
         _ => String::new(),
     }
@@ -956,6 +994,7 @@ pub async fn anki_mine(
                     sasayaki_cue.as_deref(),
                     &content,
                     &single_glossaries,
+                    true,
                 )
             })
             .into_owned();
@@ -1088,8 +1127,19 @@ pub async fn anki_mine(
             if !fields.values().any(|value| value.contains(&media.filename)) {
                 continue;
             }
-            let bytes = dict::media_file(&app, &media.dictionary, &media.path);
-            let ext = media.path.rsplit_once('.').map(|(_, e)| e).unwrap_or("");
+            let Some((bytes, _)) =
+                dict::media_bytes(&app, &media.dictionary, &media.path, &media.source).await
+            else {
+                continue;
+            };
+            let ext = media
+                .path
+                .rsplit_once('.')
+                .map(|(_, e)| e)
+                .filter(|e| {
+                    !e.is_empty() && e.len() <= 8 && e.chars().all(|c| c.is_ascii_alphanumeric())
+                })
+                .unwrap_or("bin");
             let filename = format!("hoshi_dict_{}.{ext}", sha1_hex(&bytes));
             for value in fields.values_mut() {
                 *value = value.replace(&media.filename, &filename);
@@ -1134,6 +1184,7 @@ pub async fn anki_mine(
                 sasayaki_cue.as_deref(),
                 &content,
                 &single_glossaries,
+                false,
             )
             .split_whitespace()
             .collect::<Vec<_>>()

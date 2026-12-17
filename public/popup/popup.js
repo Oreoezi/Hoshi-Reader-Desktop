@@ -65,6 +65,22 @@ function toKebabCase(str) {
     return str.replace(/([A-Z])/g, (_, c, i) => (i ? '-' : '') + c.toLowerCase());
 }
 
+const HTML_ESCAPES = {
+    '&': '&amp;',
+    '<': '&lt;',
+    '>': '&gt;',
+    '"': '&quot;',
+    "'": '&#39;'
+};
+
+function escapeHtml(value) {
+    return String(value).replace(/[&<>"']/g, char => HTML_ESCAPES[char]);
+}
+
+function cssString(value) {
+    return `"${String(value).replace(/\\/g, '\\\\').replace(/"/g, '\\"').replace(/[\n\r\f]/g, ' ')}"`;
+}
+
 // https://github.com/yomidevs/yomitan/blob/c0abb9e98a15aeb6b6f8f6e2d91fe5e54240b54a/ext/js/language/ja/japanese.js#L332
 function isStringPartiallyJapanese(str) {
     if (str.length === 0) { return false; }
@@ -235,7 +251,7 @@ function buildFuriganaEl(parent, expression, reading) {
 function constructFurigana(expression, reading) {
     let result = '';
     for (const [text, furigana] of segmentFurigana(expression, reading)) {
-        result += furigana ? `<ruby>${text}<rt>${furigana}</rt></ruby>` : text;
+        result += furigana ? `<ruby>${escapeHtml(text)}<rt>${escapeHtml(furigana)}</rt></ruby>` : escapeHtml(text);
     }
     return result;
 }
@@ -253,12 +269,37 @@ function constructFuriganaPlain(expression, reading) {
     return result;
 }
 
-// !AI SLOP! function to preprocess css
-function constructDictCss(css, dictName) {
+const UNSAFE_CSS = /@import|@font-face|@namespace|https?:|ftp:|file:|data:|javascript:|vbscript:|\/\/|\b(?:url|-webkit-image-set|image-set)\s*\(|expression\s*\(|behavior\s*:|-moz-binding/i;
+
+function decodeCssEscapes(css) {
+    if (!css.includes('\\')) {
+        return css;
+    }
+    return String(css)
+    .replace(/\\(?:\r\n|[\n\r\f])/g, '')
+    .replace(/\\([0-9a-fA-F]{1,6})\s?|\\([\s\S])/g, (_, hex, char) => {
+        if (!hex) {
+            return char;
+        }
+        const codePoint = parseInt(hex, 16);
+        return codePoint > 0 && codePoint <= 0x10ffff ? String.fromCodePoint(codePoint) : '\uFFFD';
+    });
+}
+
+function isUnsafeCss(value) {
+    const cleaned = String(value).replace(/\/\*[\s\S]*?\*\//g, '');
+    return UNSAFE_CSS.test(decodeCssEscapes(cleaned));
+}
+
+function sanitizeDictCss(css) {
+    return isUnsafeCss(css) ? '' : String(css);
+}
+
+function constructDictCss(css, dictName, scope = null, nested = false) {
     if (!css) {
         return '';
     }
-    const prefix = `.yomitan-glossary [data-dictionary="${dictName}"]`;
+    const prefix = scope ?? `.yomitan-glossary [data-dictionary=${cssString(dictName)}]`;
     const parts = [];
     let i = 0;
     while (i < css.length) {
@@ -278,7 +319,7 @@ function constructDictCss(css, dictName) {
         const selectors = selectorPart.split(',').map(s => {
             const trimmed = s.trim();
             if (!trimmed) return '';
-            if (trimmed.startsWith('&')) {
+            if (nested && trimmed.startsWith('&')) {
                 return s;
             }
             return `${prefix} ${trimmed}`;
@@ -324,7 +365,7 @@ function constructDictCss(css, dictName) {
             }
             parts.push(properties);
             if (nestedRules) {
-                parts.push(constructDictCss(nestedRules, dictName));
+                parts.push(constructDictCss(nestedRules, dictName, scope, true));
             }
         } else {
             parts.push(blockContent);
@@ -334,15 +375,40 @@ function constructDictCss(css, dictName) {
     return parts.join('');
 }
 
-function applyTableStyles(html) {
-    const tableStyle = 'table-layout:auto;border-collapse:collapse;';
-    const cellStyle = 'border-style:solid;padding:0.25em;vertical-align:top;border-width:1px;border-color:currentColor;';
-    const thStyle = 'font-weight:bold;' + cellStyle;
-    
-    return html
-    .replace(/<table(?=[>\s])/g, `<table style="${tableStyle}"`)
-    .replace(/<th(?=[>\s])/g, `<th style="${thStyle}"`)
-    .replace(/<td(?=[>\s])/g, `<td style="${cellStyle}"`);
+function formatDictCss(css, dictName) {
+    return constructDictCss(sanitizeDictCss(css), dictName)
+    .replace(/\s+/g, ' ')
+    .replace(/\s*\{\s*/g, ' { ')
+    .replace(/\s*\}\s*/g, ' }\n')
+    .replace(/;\s*/g, '; ')
+    .trim()
+    .replace(/<\/(?=style)/gi, '<\\/');
+}
+
+function dictionaryStyle(dictName) {
+    const styles = window.dictionaryStyles;
+    return styles && Object.hasOwn(styles, dictName) && typeof styles[dictName] === 'string'
+        ? styles[dictName]
+        : '';
+}
+
+const TABLE_STYLE = { tableLayout: 'auto', borderCollapse: 'collapse' };
+const TABLE_CELL_STYLE = {
+    borderStyle: 'solid',
+    padding: '0.25em',
+    verticalAlign: 'top',
+    borderWidth: '1px',
+    borderColor: 'currentColor'
+};
+
+function applyTableStyles(root) {
+    root.querySelectorAll('table').forEach(table => Object.assign(table.style, TABLE_STYLE));
+    root.querySelectorAll('th, td').forEach(cell => {
+        Object.assign(cell.style, TABLE_CELL_STYLE);
+        if (cell.tagName === 'TH') {
+            cell.style.fontWeight = 'bold';
+        }
+    });
 }
 
 function applyImageStyles(node, imageContainer, aspectRatioSizer, imageBackground, image, filename, appearance, useEmUnits) {
@@ -364,21 +430,47 @@ function applyImageStyles(node, imageContainer, aspectRatioSizer, imageBackgroun
 function getMediaFilename(dictionary, path) {
     const key = `${dictionary}\n${path}`;
     if (!currentDictionaryMedia.has(key)) {
-        const extension = path.split('.').pop();
+        const extension = (path.split('.').pop() || '').toLowerCase();
+        const safeExtension = /^[a-z0-9]{1,8}$/.test(extension) ? extension : 'bin';
         currentDictionaryMedia.set(key, {
             dictionary,
             path,
-            filename: `hoshi_dict_${currentDictionaryMedia.size}.${extension}`,
+            source: window.lookupSource || 'local',
+            filename: `hoshi_dict_${currentDictionaryMedia.size}.${safeExtension}`,
         });
     }
     return currentDictionaryMedia.get(key).filename;
 }
 
+const STRUCTURED_STYLE_PROPERTIES = new Set([
+    'backgroundColor', 'border', 'borderColor', 'borderRadius', 'borderStyle', 'borderWidth',
+    'color', 'display', 'fontFamily', 'fontSize', 'fontStyle', 'fontWeight', 'height',
+    'letterSpacing', 'lineHeight', 'listStylePosition', 'listStyleType', 'marginBottom',
+    'marginLeft', 'marginRight', 'marginTop', 'maxHeight', 'maxWidth', 'minHeight', 'minWidth',
+    'opacity', 'overflowWrap', 'paddingBottom', 'paddingLeft', 'paddingRight', 'paddingTop',
+    'textAlign', 'textDecoration', 'textDecorationColor', 'textDecorationLine',
+    'textDecorationStyle', 'textIndent', 'textTransform', 'verticalAlign', 'whiteSpace',
+    'width', 'wordBreak'
+]);
+const MAX_STRUCTURED_NODES = 2000;
+const MAX_STRUCTURED_DEPTH = 64;
+
 function setStructuredContentElementStyle(element, style) {
+    if (!style || typeof style !== 'object') {
+        return;
+    }
     for (const [property, value] of Object.entries(style)) {
-        if ((property === 'marginTop' || property === 'marginLeft' || property === 'marginRight' || property === 'marginBottom') && typeof value === 'number') {
-            element.style[property] = `${value}em`;
-        } else {
+        if (!STRUCTURED_STYLE_PROPERTIES.has(property)) {
+            continue;
+        }
+        if (typeof value === 'number') {
+            if (!Number.isFinite(value)) {
+                continue;
+            }
+            element.style[property] = property.startsWith('margin') && property !== 'margin'
+                ? `${value}em`
+                : String(value);
+        } else if (typeof value === 'string' && !isUnsafeCss(value)) {
             element.style[property] = value;
         }
     }
@@ -400,7 +492,7 @@ function constructSingleGlossaryHtml(entryIndex) {
     }
     
     const entry = window.lookupEntries[entryIndex];
-    const glossaries = {};
+    const glossaries = Object.create(null);
     
     let lastDict = null;
     let currentGlossary = '';
@@ -411,16 +503,9 @@ function constructSingleGlossaryHtml(entryIndex) {
         }
         
         let html = `<div style="text-align: left;" class="yomitan-glossary"><ol>${currentGlossary}</ol>`;
-        const css = window.dictionaryStyles?.[lastDict] ?? '';
+        const css = dictionaryStyle(lastDict);
         if (css) {
-            const scopedCss = constructDictCss(css, lastDict);
-            const formatted = scopedCss
-            .replace(/\s+/g, ' ')
-            .replace(/\s*\{\s*/g, ' { ')
-            .replace(/\s*\}\s*/g, ' }\n')
-            .replace(/;\s*/g, '; ')
-            .trim();
-            html += `<style>${formatted}</style>`;
+            html += `<style>${formatDictCss(css, lastDict)}</style>`;
         }
         if (window.compactGlossariesAnki) {
             html += `<style>${COMPACT_GLOSSARIES_ANKI}</style>`;
@@ -451,14 +536,17 @@ function constructSingleGlossaryHtml(entryIndex) {
         const currentTags = JSON.stringify(posTags);
         const filteredTags = parsedTags.filter(tag => !isPartOfSpeech(tag) || !(prevTags !== null && prevTags === currentTags));
         const tags = filteredTags.length > 0 ? filteredTags.join(', ') : '';
-        const content = applyTableStyles(tempDiv.innerHTML);
+        applyTableStyles(tempDiv);
+        const content = tempDiv.innerHTML;
+        const safeDictName = escapeHtml(dictName);
+        const safeTags = escapeHtml(tags);
         let label = '';
         if (dictChanged) {
-            label = tags ? `(${tags}, ${dictName})` : `(${dictName})`;
+            label = tags ? `(${safeTags}, ${safeDictName})` : `(${safeDictName})`;
         } else {
-            label = tags ? `(${tags})` : '';
+            label = tags ? `(${safeTags})` : '';
         }
-        currentGlossary += `<li data-dictionary="${dictName}"><i>${label}</i> <span>${content}</span></li>`;
+        currentGlossary += `<li data-dictionary="${safeDictName}"><i>${label}</i> <span>${content}</span></li>`;
         prevTags = currentTags;
     });
     
@@ -473,7 +561,7 @@ function constructGlossaryHtml(entryIndex) {
     
     const entry = window.lookupEntries[entryIndex];
     let glossaryItems = '';
-    const styles = {};
+    const styles = Object.create(null);
     let lastDict = '';
     let prevTags = null;
     let index = 0;
@@ -498,20 +586,23 @@ function constructGlossaryHtml(entryIndex) {
         const currentTags = JSON.stringify(posTags);
         const filteredTags = parsedTags.filter(tag => !isPartOfSpeech(tag) || !(prevTags !== null && prevTags === currentTags));
         const tags = filteredTags.length > 0 ? filteredTags.join(', ') : '';
+        const safeDictName = escapeHtml(dictName);
+        const safeTags = escapeHtml(tags);
         if (dictName !== lastDict) {
             index = 1;
             lastDict = dictName;
-            label = tags ? `(${index}, ${tags}, ${dictName})` : `(${index}, ${dictName})`
+            label = tags ? `(${index}, ${safeTags}, ${safeDictName})` : `(${index}, ${safeDictName})`
         }
         else {
-            label = tags ? `(${index}, ${tags})` : `(${index})`
+            label = tags ? `(${index}, ${safeTags})` : `(${index})`
         }
         
-        const content = applyTableStyles(tempDiv.innerHTML);
-        glossaryItems += `<li data-dictionary="${dictName}"><i>${label}</i> <span>${content}</span></li>`;
+        applyTableStyles(tempDiv);
+        const content = tempDiv.innerHTML;
+        glossaryItems += `<li data-dictionary="${safeDictName}"><i>${label}</i> <span>${content}</span></li>`;
         prevTags = currentTags;
         
-        const css = window.dictionaryStyles?.[dictName];
+        const css = dictionaryStyle(dictName);
         if (css && !styles[dictName]) {
             styles[dictName] = css;
         }
@@ -519,14 +610,7 @@ function constructGlossaryHtml(entryIndex) {
     
     let stylesHtml = '';
     for (const [dictName, css] of Object.entries(styles)) {
-        const scopedCss = constructDictCss(css, dictName);
-        const formatted = scopedCss
-        .replace(/\s+/g, ' ')
-        .replace(/\s*\{\s*/g, ' { ')
-        .replace(/\s*\}\s*/g, ' }\n')
-        .replace(/;\s*/g, '; ')
-        .trim();
-        stylesHtml += `<style>${formatted}</style>`;
+        stylesHtml += `<style>${formatDictCss(css, dictName)}</style>`;
     }
     if (window.compactGlossariesAnki) {
         stylesHtml += `<style>${COMPACT_GLOSSARIES_ANKI}</style>`;
@@ -545,9 +629,9 @@ function constructFrequencyHtml(frequencies) {
         if (!freqGroup?.frequencies?.length) {
             return;
         }
-        const dictName = freqGroup.dictionary || '';
+        const dictName = escapeHtml(freqGroup.dictionary || '');
         freqGroup.frequencies.forEach(freq => {
-            result += `<li>${dictName}: ${freq.displayValue || freq.value}</li>`;
+            result += `<li>${dictName}: ${escapeHtml(freq.displayValue || freq.value)}</li>`;
         });
     });
     result += '</ul>';
@@ -621,11 +705,11 @@ function constructPitchAccentGraphsHtml(pitches, reading) {
 // https://github.com/yomidevs/yomitan/blob/d810b2f0842536d24ab82b6cd75d00841710e57b/ext/js/display/structured-content-generator.js#L64
 function createDefinitionImage(data, dictionary, exporting = false) {
     const {
-        path,
-        width = 100,
-        height = 100,
-        preferredWidth,
-        preferredHeight,
+        path: rawPath,
+        width: rawWidth,
+        height: rawHeight,
+        preferredWidth: rawPreferredWidth,
+        preferredHeight: rawPreferredHeight,
         title,
         pixelated,
         imageRendering,
@@ -639,10 +723,20 @@ function createDefinitionImage(data, dictionary, exporting = false) {
         sizeUnits,
         data: nodeData,
     } = data;
+    const positiveNumber = value => typeof value === 'number' && Number.isFinite(value) && value > 0;
+    const path = typeof rawPath === 'string' ? rawPath : '';
+    const safeDictionary = typeof dictionary === 'string' ? dictionary : '';
+    const width = positiveNumber(rawWidth) ? rawWidth : 100;
+    const height = positiveNumber(rawHeight) ? rawHeight : 100;
+    const preferredWidth = positiveNumber(rawPreferredWidth) ? rawPreferredWidth : undefined;
+    const preferredHeight = positiveNumber(rawPreferredHeight) ? rawPreferredHeight : undefined;
+    const alt = typeof nodeData?.alt === 'string'
+        ? nodeData.alt
+        : (typeof title === 'string' ? title : '');
     
-    const hasPreferredWidth = (typeof preferredWidth === 'number');
-    const hasPreferredHeight = (typeof preferredHeight === 'number');
-    const hasDimensions = (hasPreferredWidth || hasPreferredHeight || typeof data.width === 'number' || typeof data.height === 'number');
+    const hasPreferredWidth = preferredWidth !== undefined;
+    const hasPreferredHeight = preferredHeight !== undefined;
+    const hasDimensions = hasPreferredWidth || hasPreferredHeight || positiveNumber(rawWidth) || positiveNumber(rawHeight);
     const invAspectRatio = (
                             hasPreferredWidth && hasPreferredHeight ?
                             preferredHeight / preferredWidth :
@@ -678,7 +772,7 @@ function createDefinitionImage(data, dictionary, exporting = false) {
     imageContainer.appendChild(overlay);
     
     node.dataset.path = path;
-    node.dataset.dictionary = dictionary;
+    node.dataset.dictionary = safeDictionary;
     node.dataset.hasAspectRatio = 'true';
     node.dataset.imageRendering = typeof imageRendering === 'string' ? imageRendering : (pixelated ? 'pixelated' : 'auto');
     node.dataset.appearance = typeof appearance === 'string' ? appearance : 'auto';
@@ -694,15 +788,19 @@ function createDefinitionImage(data, dictionary, exporting = false) {
     
     aspectRatioSizer.style.paddingTop = `${invAspectRatio * 100}%`;
     
-    if (typeof border === 'string') { imageContainer.style.border = border; }
-    if (typeof borderRadius === 'string') { imageContainer.style.borderRadius = borderRadius; }
+    if (typeof border === 'string' && !isUnsafeCss(border)) { imageContainer.style.border = border; }
+    if (typeof borderRadius === 'string' && !isUnsafeCss(borderRadius)) { imageContainer.style.borderRadius = borderRadius; }
     imageContainer.style.width = `${usedWidth}em`;
     if (typeof title === 'string') {
         imageContainer.title = title;
     }
     
     if (!exporting) {
-        const imageUrl = hoshiSchemeUrl('image', `?dictionary=${encodeURIComponent(dictionary)}&path=${encodeURIComponent(path)}`);
+        const imageParams = new URLSearchParams({dictionary: safeDictionary, path});
+        if (window.lookupSource === 'yomitan') {
+            imageParams.set('source', 'yomitan');
+        }
+        const imageUrl = hoshiSchemeUrl('image', `?${imageParams}`);
         if (shouldRenderDefinitionImageToCanvas(path, appearance, usedWidth, invAspectRatio)) {
             imageContainer.appendChild(createDefinitionImageCanvas(imageUrl, (canvas, sourceImage) => {
                 renderDefinitionImageToCanvas(canvas, sourceImage, usedWidth, invAspectRatio, appearance);
@@ -710,7 +808,7 @@ function createDefinitionImage(data, dictionary, exporting = false) {
         } else {
             const img = document.createElement('img');
             img.classList.add('gloss-image');
-            img.alt = nodeData?.alt || title || '';
+            img.alt = alt;
             if (!hasDimensions) {
                 img.addEventListener('load', () => {
                     imageContainer.style.width = `${Math.min(img.naturalWidth, window.innerWidth - 20)}px`;
@@ -719,7 +817,7 @@ function createDefinitionImage(data, dictionary, exporting = false) {
             } else if (!hasPreferredWidth && !hasPreferredHeight && sizeUnits === 'em') {
                 img.addEventListener('load', () => {
                     const aspectRatio = img.naturalHeight / img.naturalWidth;
-                    const widthEm = typeof data.width === 'number' ? data.width : data.height / aspectRatio;
+                    const widthEm = positiveNumber(rawWidth) ? rawWidth : height / aspectRatio;
                     imageContainer.style.width = `${widthEm}em`;
                     aspectRatioSizer.style.paddingTop = `${aspectRatio * 100}%`;
                 }, {once: true});
@@ -728,8 +826,7 @@ function createDefinitionImage(data, dictionary, exporting = false) {
             imageContainer.appendChild(img);
         }
     } else {
-        const alt = nodeData?.alt || title || '';
-        const filename = (window.useAnkiConnect || window.embedMedia) ? getMediaFilename(dictionary, path) : null;
+        const filename = (window.useAnkiConnect || window.embedMedia) ? getMediaFilename(safeDictionary, path) : null;
         const image = document.createElement(filename ? 'img' : 'span');
         image.classList.add('gloss-image');
         if (filename) {
@@ -752,7 +849,7 @@ function createDefinitionImage(data, dictionary, exporting = false) {
     return node;
 }
 
-// ai slop
+// Render small monochrome SVG icons to canvas so the CSS text color can apply.
 function shouldRenderDefinitionImageToCanvas(path, appearance, usedWidth, invAspectRatio) {
     return /\.svg$/i.test(path) && appearance === 'monochrome' && usedWidth <= 4 && (usedWidth * invAspectRatio) <= 4;
 }
@@ -893,7 +990,26 @@ async function mineEntry(expression, reading, frequencies, pitches, rules, match
     });
 }
 
+const STRUCTURED_CONTENT_TAGS = new Set([
+    'a', 'abbr', 'b', 'blockquote', 'br', 'code', 'dd', 'del', 'details', 'div', 'dl', 'dt',
+    'em', 'h1', 'h2', 'h3', 'h4', 'h5', 'h6', 'hr', 'i', 'ins', 'kbd', 'li', 'mark', 'ol',
+    'p', 'pre', 'q', 'rp', 'rt', 'ruby', 's', 'samp', 'small', 'span', 'strong', 'sub',
+    'summary', 'sup', 'table', 'tbody', 'td', 'tfoot', 'th', 'thead', 'time', 'tr', 'u',
+    'ul', 'var', 'wbr'
+]);
+
+function isSafeHref(href) {
+    return typeof href === 'string' && (/^https?:\/\//i.test(href) || href.startsWith('?'));
+}
+
 function renderStructuredContent(parent, node, language = null, dictName = null, exporting = false) {
+    renderStructuredContentNode(parent, node, language, dictName, exporting, { count: 0 }, 0);
+}
+
+function renderStructuredContentNode(parent, node, language, dictName, exporting, state, depth) {
+    if (++state.count > MAX_STRUCTURED_NODES || depth > MAX_STRUCTURED_DEPTH) {
+        return;
+    }
     if (typeof node === 'string') {
         node.split(/\r?\n/).forEach((line, i) => {
             if (i > 0) {
@@ -919,6 +1035,7 @@ function renderStructuredContent(parent, node, language = null, dictName = null,
             const ul = document.createElement('ul');
             ul.classList.add('glossary-list');
             node.forEach(child => {
+                if (++state.count > MAX_STRUCTURED_NODES) return;
                 const li = document.createElement('li');
                 li.appendChild(document.createTextNode(child));
                 ul.appendChild(li);
@@ -936,14 +1053,14 @@ function renderStructuredContent(parent, node, language = null, dictName = null,
             ul.classList.add('glossary-list');
             node.forEach(child => {
                 const li = document.createElement('li');
-                renderStructuredContent(li, child, language, dictName, exporting);
+                renderStructuredContentNode(li, child, language, dictName, exporting, state, depth + 1);
                 ul.appendChild(li);
             });
             parent.appendChild(ul);
             return;
         }
         
-        node.forEach(child => renderStructuredContent(parent, child, language, dictName, exporting));
+        node.forEach(child => renderStructuredContentNode(parent, child, language, dictName, exporting, state, depth + 1));
         return;
     }
     
@@ -955,7 +1072,7 @@ function renderStructuredContent(parent, node, language = null, dictName = null,
         const container = document.createElement('span');
         container.classList.add('structured-content');
         parent.appendChild(container);
-        renderStructuredContent(container, node.content, language, dictName, exporting);
+        renderStructuredContentNode(container, node.content, language, dictName, exporting, state, depth + 1);
         return;
     }
     
@@ -964,27 +1081,30 @@ function renderStructuredContent(parent, node, language = null, dictName = null,
         return;
     }
     
-    const tagName = node.tag || 'span';
+    const requestedTag = typeof node.tag === 'string' ? node.tag.toLowerCase() : 'span';
+    const tagName = STRUCTURED_CONTENT_TAGS.has(requestedTag) ? requestedTag : 'span';
     const element = document.createElement(tagName);
     element.classList.add(`gloss-sc-${tagName}`);
     let nextLanguage = language;
     
-    if (node.href) {
-        element.setAttribute('href', node.href);
-        const isExternal = /^https?:\/\//i.test(node.href);
+    if (tagName === 'a' && isSafeHref(node.href)) {
+        const href = node.href;
+        element.setAttribute('href', href);
+        const isExternal = /^https?:\/\//i.test(href);
         element.onclick = async (e) => {
             e.preventDefault();
             e.stopPropagation();
             if (isExternal) {
-                openExternalLink(node.href);
+                openExternalLink(href);
             } else {
-                const i = node.href.indexOf('?');
-                const query = i < 0 ? null : new URLSearchParams(node.href.slice(i + 1)).get('query');
+                const i = href.indexOf('?');
+                const query = i < 0 ? null : new URLSearchParams(href.slice(i + 1)).get('query');
                 if (query) {
                     lookupRedirect(query);
                 }
             }
         };
+        element.onauxclick = (e) => e.preventDefault();
     }
     
     if (node.title) {
@@ -1000,7 +1120,10 @@ function renderStructuredContent(parent, node, language = null, dictName = null,
         // this is necessary to fix formatting in dicts like daijisen
         for (const [k, v] of Object.entries(node.data)) {
             const isCJK = /^[\u3000-\u9FFF\uF900-\uFAFF]/.test(k);
-            element.setAttribute(`data-sc${isCJK ? '' : '-'}${toKebabCase(k)}`, v);
+            const attribute = `data-sc${isCJK ? '' : '-'}${toKebabCase(k)}`;
+            if (/^[\p{L}\p{N}_.:-]+$/u.test(attribute)) {
+                element.setAttribute(attribute, v);
+            }
         }
     }
     
@@ -1009,7 +1132,7 @@ function renderStructuredContent(parent, node, language = null, dictName = null,
     }
     
     if (node.content) {
-        renderStructuredContent(element, node.content, nextLanguage, dictName, exporting);
+        renderStructuredContentNode(element, node.content, nextLanguage, dictName, exporting, state, depth + 1);
     }
     
     if (node.colSpan) {
@@ -1764,14 +1887,16 @@ function createGlossarySection(dictName, contents, isFirst, entryIdx) {
     const dictWrapper = document.createElement('div');
     dictWrapper.setAttribute('data-dictionary', dictName);
     
-    const dictStyle = window.dictionaryStyles?.[dictName] ?? '';
+    const dictStyle = sanitizeDictCss(dictionaryStyle(dictName));
+    const scope = `[data-dictionary=${cssString(dictName)}]`;
+    const scopedStyle = dictStyle ? constructDictCss(dictStyle, dictName, scope) : '';
     dictWrapper.appendChild(el('style', {
         textContent: `
-            :where(div)[data-dictionary="${dictName}"] {
+            :where(div)${scope} {
                 @media (prefers-color-scheme: light) { color: #000; }
                 @media (prefers-color-scheme: dark) { color: #fff; }
-                ${dictStyle}
             }
+            ${scopedStyle}
         `.trim()
     }));
     
@@ -1833,19 +1958,22 @@ const forwardStack = [];
 async function lookupRedirect(query, scrollTop = 0) {
     let resume;
     renderPause = new Promise(r => resume = r);
-    const { count, entries } = await webkit.messageHandlers.lookupRedirect.postMessage(query);
+    const { count, entries, styles, source } = await webkit.messageHandlers.lookupRedirect.postMessage(query);
     resume();
     if (count) {
-        redirect(count, scrollTop, entries);
+        redirect(count, scrollTop, entries, styles, source);
     }
     return entries[0];
 }
 
-function redirect(count, scrollTop = 0, entries) {
+function redirect(count, scrollTop = 0, entries, styles, source) {
     backStack.push(snapshot());
     forwardStack.length = 0;
+    window.__entries = entries;
     window.lookupEntries = entries;
     window.entryCount = count;
+    window.dictionaryStyles = styles || {};
+    window.lookupSource = source || "local";
     audioUrls = {};
     audioLists = {};
     selectedDictionaries = {};
@@ -1910,6 +2038,7 @@ function redirectKanji(data) {
     backStack.push(snapshot());
     forwardStack.length = 0;
     navigationIndex = null;
+    window.__entries = [];
     window.lookupEntries = undefined;
     window.entryCount = 0;
     audioUrls = {};
@@ -1935,8 +2064,11 @@ function snapshot() {
         nodes: [...container.childNodes],
         scrollTop: container.scrollTop,
         navigationIndex,
+        entries: window.__entries,
         lookupEntries: window.lookupEntries,
         entryCount: window.entryCount,
+        lookupSource: window.lookupSource,
+        dictionaryStyles: window.dictionaryStyles,
     };
 }
 
@@ -1944,8 +2076,11 @@ function restore(s) {
     const container = document.getElementById('entries-container');
     navigationIndex = s.navigationIndex;
     container.replaceChildren(...s.nodes);
+    window.__entries = s.entries || [];
     window.lookupEntries = s.lookupEntries;
     window.entryCount = s.entryCount;
+    window.lookupSource = s.lookupSource || "local";
+    window.dictionaryStyles = s.dictionaryStyles || {};
     audioUrls = {};
     audioLists = {};
     selectedDictionaries = {};
@@ -2078,7 +2213,7 @@ window.renderPopup = function() {
             const glossarySections = el('div', { className: 'glossary-sections' });
             entryDiv.appendChild(glossarySections);
             
-            const grouped = {};
+            const grouped = Object.create(null);
             entry.glossaries.forEach(g => {
                 (grouped[g.dictionary] ??= []).push({
                     content: g.content,

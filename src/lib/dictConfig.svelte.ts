@@ -23,6 +23,8 @@ export type DictConfig = {
   scanNonJapaneseText: boolean;
   useHachidori: boolean;
   hachidoriAddress: string;
+  useYomitanApi: boolean;
+  yomitanApiUrl: string;
   maxResults: number;
   scanLength: number;
   frequencySortOrder: FrequencySortOrder;
@@ -51,6 +53,8 @@ const defaults: DictConfig = {
   scanNonJapaneseText: true,
   useHachidori: false,
   hachidoriAddress: "127.0.0.1",
+  useYomitanApi: false,
+  yomitanApiUrl: "http://127.0.0.1:19633",
   maxResults: 16,
   scanLength: 16,
   frequencySortOrder: "Auto",
@@ -87,6 +91,13 @@ export async function setHachidori() {
     hachidoriAddress: dictConfig.hachidoriAddress,
   });
   await loadCollapsedDictionaries();
+}
+
+export function setYomitan() {
+  return invoke("set_yomitan", {
+    useYomitanApi: dictConfig.useYomitanApi,
+    yomitanApiUrl: dictConfig.yomitanApiUrl,
+  });
 }
 
 export async function loadCollapsedDictionaries() {

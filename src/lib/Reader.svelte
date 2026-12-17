@@ -497,6 +497,7 @@
     id: string;
     entries: LookupEntry[];
     styles: Record<string, string>;
+    source: LookupResponse["source"];
     placement: PopupPlacement;
     anchor: SelectionRect | null;
     anchorVertical: boolean;
@@ -620,6 +621,7 @@
         id: popups[0]?.id ?? crypto.randomUUID(),
         entries: response.entries,
         styles: response.styles,
+        source: response.source,
         placement,
         anchor,
         anchorVertical,
@@ -665,6 +667,7 @@
         id: popups[index + 1]?.id ?? crypto.randomUUID(),
         entries: response.entries,
         styles: response.styles,
+        source: response.source,
         placement,
         anchor: screenRect,
         anchorVertical: false,
@@ -2363,6 +2366,7 @@
       bind:this={popupViews[i]}
       entries={popup.entries}
       styles={popup.styles}
+      source={popup.source}
       fonts={importedFonts}
       anki={popupAnki}
       dict={dictConfig}

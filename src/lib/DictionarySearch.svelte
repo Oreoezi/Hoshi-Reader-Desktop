@@ -23,6 +23,7 @@
     id: string;
     entries: LookupEntry[];
     styles: Record<string, string>;
+    source: LookupResponse["source"];
     placement: PopupPlacement;
     sentence: string;
     clozeOffset: number | null;
@@ -34,6 +35,7 @@
   let searchText = $state("");
   let entries = $state<LookupEntry[]>([]);
   let styles = $state<Record<string, string>>({});
+  let lookupSource = $state<LookupResponse["source"]>("local");
   let popups = $state<PopupInstance[]>([]);
   let popupAnki = $state<PopupAnkiConfig | null>(null);
   let importedFonts = $state<FontInfo[]>([]);
@@ -68,6 +70,7 @@
     searchText = "";
     entries = [];
     styles = {};
+    lookupSource = "local";
   }
 
   function closePopups(keep = 0) {
@@ -91,6 +94,7 @@
     searchText = trimmed;
     entries = response.entries;
     styles = response.styles;
+    lookupSource = response.source;
   }
 
   function clearResults() {
@@ -101,6 +105,7 @@
   async function paneRedirect(text: string): Promise<LookupResponse> {
     closePopups();
     const response = await lookup(text);
+    lookupSource = response.source;
     if (response.entries.length) {
       clozeOffset = searchText.endsWith(text) ? searchText.length - text.length : null;
     }
@@ -141,6 +146,7 @@
         id: popups[index + 1]?.id ?? crypto.randomUUID(),
         entries: response.entries,
         styles: response.styles,
+        source: response.source,
         placement: placePopup(screenRect),
         sentence: sentence ?? (index < 0 ? searchText : popups[index].sentence),
         clozeOffset: sentence !== null ? offset : index < 0 ? clozeOffset : popups[index].clozeOffset,
@@ -284,6 +290,7 @@
       bind:this={paneView}
       {entries}
       {styles}
+      source={lookupSource}
       fonts={importedFonts}
       anki={popupAnki}
       dict={dictConfig}
@@ -317,6 +324,7 @@
     bind:this={popupViews[i]}
     entries={popup.entries}
     styles={popup.styles}
+    source={popup.source}
     fonts={importedFonts}
     anki={popupAnki}
     dict={dictConfig}

@@ -52,6 +52,7 @@
     saveCollapsedDictionaries,
     saveDictConfig,
     setHachidori,
+    setYomitan,
     updateDictionaries,
     type CollapseMode,
   } from "./dictConfig.svelte";
@@ -340,6 +341,9 @@
   let downloadingStrokeOrderFont = $state(false);
   let hachidoriDictionaries = $state<DictionaryLists | null>(null);
   let connectingHachidori = $state(false);
+  let connectingYomitan = $state(false);
+  let yomitanStatus = $state("");
+  let yomitanTest = 0;
   const shownDictionaries = $derived(
     dictConfig.useHachidori
       ? (hachidoriDictionaries ?? { term: [], frequency: [], pitch: [], kanji: [] })
@@ -355,6 +359,12 @@
 
   $effect(() => {
     if (tab && dictConfig.useHachidori) refreshHachidori();
+  });
+
+  $effect(() => {
+    if (tab === "dictionaries" && dictConfig.useYomitanApi && !connectingYomitan && !yomitanStatus) {
+      testYomitanApi();
+    }
   });
 
   $effect(() => {
@@ -408,10 +418,50 @@
     connectingHachidori = false;
   }
 
+  function clearYomitanStatus() {
+    yomitanTest += 1;
+    connectingYomitan = false;
+    yomitanStatus = "";
+  }
+
   async function changeUseHachidori() {
+    if (dictConfig.useHachidori) dictConfig.useYomitanApi = false;
+    clearYomitanStatus();
     saveDictConfig();
-    await setHachidori();
+    await Promise.all([setHachidori(), setYomitan()]);
     if (ankiReachable) await refreshAnkiData();
+  }
+
+  async function changeUseYomitanApi() {
+    if (dictConfig.useYomitanApi) dictConfig.useHachidori = false;
+    clearYomitanStatus();
+    saveDictConfig();
+    await Promise.all([setHachidori(), setYomitan()]);
+    if (ankiReachable) await refreshAnkiData();
+  }
+
+  async function saveYomitanConfig() {
+    saveDictConfig();
+    clearYomitanStatus();
+    await setYomitan();
+  }
+
+  async function testYomitanApi() {
+    const test = ++yomitanTest;
+    connectingYomitan = true;
+    yomitanStatus = "";
+    try {
+      const version = await invoke<number>("test_yomitan_api", {
+        serverUrl: dictConfig.yomitanApiUrl,
+      });
+      if (test !== yomitanTest) return;
+      yomitanStatus = `Connected to Yomitan API v${version}`;
+    } catch (err) {
+      if (test !== yomitanTest) return;
+      yomitanStatus = String(err);
+    } finally {
+      if (test === yomitanTest) connectingYomitan = false;
+    }
   }
 
   async function connectHachidori() {
@@ -992,7 +1042,7 @@
           <div class="card-body gap-4">
             <div class="flex items-center justify-between">
               <h2 class="card-title text-base">Dictionaries</h2>
-              {#if !dictConfig.useHachidori}
+              {#if !dictConfig.useHachidori && !dictConfig.useYomitanApi}
                 <button
                   class="btn btn-neutral btn-sm btn-square"
                   onclick={importZip}
@@ -1002,6 +1052,43 @@
                 </button>
               {/if}
             </div>
+
+            <div class="flex items-center justify-between gap-4">
+              <span class="text-sm">Use Browser Yomitan API</span>
+              <input
+                type="checkbox"
+                class="toggle toggle-primary toggle-sm"
+                bind:checked={dictConfig.useYomitanApi}
+                onchange={changeUseYomitanApi}
+              />
+            </div>
+            {#if dictConfig.useYomitanApi}
+              <div class="grid gap-2">
+                <p class="text-xs text-base-content/60">
+                  Hoshi will use the dictionaries already installed in Yomitan; it will not download duplicate copies.
+                  Enable Yomitan’s API and native-messaging host in the browser extension.
+                </p>
+                <div class="flex items-center justify-between gap-3">
+                  <label class="text-sm font-medium" for="yomitan-api-url">Local API URL</label>
+                  <span class="text-xs text-base-content/60">
+                    {connectingYomitan ? "Connecting" : yomitanStatus || "Not tested"}
+                  </span>
+                </div>
+                <div class="join w-full">
+                  <input
+                    id="yomitan-api-url"
+                    type="text"
+                    class="input join-item w-full"
+                    placeholder="http://127.0.0.1:19633"
+                    bind:value={dictConfig.yomitanApiUrl}
+                    onchange={saveYomitanConfig}
+                  />
+                  <button class="btn join-item" onclick={testYomitanApi} disabled={connectingYomitan}>
+                    Test
+                  </button>
+                </div>
+              </div>
+            {/if}
 
             <div class="flex items-center justify-between gap-4">
               <span class="text-sm">
@@ -1042,7 +1129,7 @@
               </div>
             {/if}
 
-            {#if shownDictionaries.kanji.length > 0}
+            {#if !dictConfig.useYomitanApi && shownDictionaries.kanji.length > 0}
               <button
                 class="btn btn-outline btn-sm self-start"
                 disabled={downloadingStrokeOrderFont || hasStrokeOrderFont}
@@ -1057,71 +1144,77 @@
               </button>
             {/if}
 
-            <div class="tabs tabs-border">
-              {#each Object.keys(labels) as key (key)}
-                <button
-                  class="tab {selected === key ? 'tab-active text-primary' : ''}"
-                  onclick={() => (selected = key as DictionaryType)}
-                >
-                  {labels[key as DictionaryType]}
-                </button>
-              {/each}
-            </div>
-
-            {#if visible.length === 0}
-              <div class="h-10 rounded-box border border-base-300"></div>
-            {:else if dictConfig.useHachidori}
-              <ul class="list rounded-box border border-base-300 text-base-content/50">
-                {#each visible as dict (dict.fileName)}
-                  <li class="list-row items-center">
-                    <input
-                      type="checkbox"
-                      class="toggle toggle-primary toggle-sm"
-                      checked={dict.isEnabled}
-                      disabled
-                    />
-                    <div class="min-w-0">
-                      <p class="truncate text-sm font-medium">{dict.title}</p>
-                      <p class="truncate text-xs">{dict.revision}</p>
-                    </div>
-                  </li>
-                {/each}
-              </ul>
+            {#if dictConfig.useYomitanApi}
+              <p class="rounded-box border border-base-300 p-3 text-sm text-base-content/60">
+                Manage term, kanji, frequency, pitch, and media dictionaries in Yomitan.
+              </p>
             {:else}
-              <ul class="list rounded-box border border-base-300" use:dictSort.container>
-                {#each visible as dict, index (dict.fileName)}
-                  <li
-                    class="list-row items-center {dictSort.index === index ? 'opacity-50' : ''}"
+              <div class="tabs tabs-border">
+                {#each Object.keys(labels) as key (key)}
+                  <button
+                    class="tab {selected === key ? 'tab-active text-primary' : ''}"
+                    onclick={() => (selected = key as DictionaryType)}
                   >
-                    <input
-                      type="checkbox"
-                      class="toggle toggle-primary toggle-sm"
-                      checked={dict.isEnabled}
-                      onchange={(e) => setEnabled(dict, e.currentTarget.checked)}
-                    />
-                    <div class="min-w-0">
-                      <p class="truncate text-sm font-medium">{dict.title}</p>
-                      <p class="truncate text-xs text-base-content/60">
-                        {dict.revision || dict.fileName}
-                      </p>
-                    </div>
-                    <button
-                      class="btn btn-ghost btn-sm btn-square text-base-content/60 hover:text-error"
-                      onclick={() => deleteDictionary(dict)}
-                    >
-                      <Trash2 class="size-4" />
-                    </button>
-                    <span
-                      role="button"
-                      tabindex="-1"
-                      class="cursor-grab touch-none text-base-content/40"
-                      onpointerdown={(e) => dictSort.start(index, e)}
-                    >
-                      <Menu class="size-4" />
-                    </span>
-                  </li>
+                    {labels[key as DictionaryType]}
+                  </button>
                 {/each}
-              </ul>
+              </div>
+
+              {#if visible.length === 0}
+                <div class="h-10 rounded-box border border-base-300"></div>
+              {:else if dictConfig.useHachidori}
+                <ul class="list rounded-box border border-base-300 text-base-content/50">
+                  {#each visible as dict (dict.fileName)}
+                    <li class="list-row items-center">
+                      <input
+                        type="checkbox"
+                        class="toggle toggle-primary toggle-sm"
+                        checked={dict.isEnabled}
+                        disabled
+                      />
+                      <div class="min-w-0">
+                        <p class="truncate text-sm font-medium">{dict.title}</p>
+                        <p class="truncate text-xs">{dict.revision}</p>
+                      </div>
+                    </li>
+                  {/each}
+                </ul>
+              {:else}
+                <ul class="list rounded-box border border-base-300" use:dictSort.container>
+                  {#each visible as dict, index (dict.fileName)}
+                    <li
+                      class="list-row items-center {dictSort.index === index ? 'opacity-50' : ''}"
+                    >
+                      <input
+                        type="checkbox"
+                        class="toggle toggle-primary toggle-sm"
+                        checked={dict.isEnabled}
+                        onchange={(e) => setEnabled(dict, e.currentTarget.checked)}
+                      />
+                      <div class="min-w-0">
+                        <p class="truncate text-sm font-medium">{dict.title}</p>
+                        <p class="truncate text-xs text-base-content/60">
+                          {dict.revision || dict.fileName}
+                        </p>
+                      </div>
+                      <button
+                        class="btn btn-ghost btn-sm btn-square text-base-content/60 hover:text-error"
+                        onclick={() => deleteDictionary(dict)}
+                      >
+                        <Trash2 class="size-4" />
+                      </button>
+                      <span
+                        role="button"
+                        tabindex="-1"
+                        class="cursor-grab touch-none text-base-content/40"
+                        onpointerdown={(e) => dictSort.start(index, e)}
+                      >
+                        <Menu class="size-4" />
+                      </span>
+                    </li>
+                  {/each}
+                </ul>
+              {/if}
             {/if}
 
             {#if dictConfig.useHachidori && hachidoriDictionaries}
@@ -1137,7 +1230,7 @@
           </div>
         </div>
 
-        {#if updatableTitles.length > 0 && !dictConfig.useHachidori}
+        {#if updatableTitles.length > 0 && !dictConfig.useHachidori && !dictConfig.useYomitanApi}
           <SettingsSection title="Updates">
             <SettingToggle
               label="Update Automatically"
@@ -1195,29 +1288,35 @@
             max={64}
             onchange={saveDictConfig}
           />
-          <SettingRow label="Frequency Sorting">
-            <select
-              class="select select-sm w-36"
-              bind:value={dictConfig.frequencySortOrder}
-              onchange={changeFrequencySortOrder}
-            >
-              {#each ["Auto", "Ascending", "Descending", "Disabled"] as order (order)}
-                <option>{order}</option>
-              {/each}
-            </select>
-          </SettingRow>
-          {#if usesFrequencyDictionary && frequencyTitles.length > 0}
-            <SettingRow label="Frequency Dictionary">
+          {#if dictConfig.useYomitanApi}
+            <p class="text-xs text-base-content/60">
+              Frequency ordering and dictionaries are controlled by Yomitan’s active profile.
+            </p>
+          {:else}
+            <SettingRow label="Frequency Sorting">
               <select
-                class="select select-sm max-w-64"
-                bind:value={frequencySortDictionary, setFrequencySortDictionary}
-                onchange={saveDictConfig}
+                class="select select-sm w-36"
+                bind:value={dictConfig.frequencySortOrder}
+                onchange={changeFrequencySortOrder}
               >
-                {#each frequencyTitles as title (title)}
-                  <option value={title}>{title}</option>
+                {#each ["Auto", "Ascending", "Descending", "Disabled"] as order (order)}
+                  <option>{order}</option>
                 {/each}
               </select>
             </SettingRow>
+            {#if usesFrequencyDictionary && frequencyTitles.length > 0}
+              <SettingRow label="Frequency Dictionary">
+                <select
+                  class="select select-sm max-w-64"
+                  bind:value={frequencySortDictionary, setFrequencySortDictionary}
+                  onchange={saveDictConfig}
+                >
+                  {#each frequencyTitles as title (title)}
+                    <option value={title}>{title}</option>
+                  {/each}
+                </select>
+              </SettingRow>
+            {/if}
           {/if}
         </SettingsSection>
 

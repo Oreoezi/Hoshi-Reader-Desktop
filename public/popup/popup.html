@@ -143,6 +143,7 @@
       window.compactGlossariesAnki = false;
       window.customCSS = "";
       window.swipeThreshold = 0;
+      window.lookupSource = "local";
 
       let currentWordAudio = null;
       let bridgeSeq = 0;
@@ -368,11 +369,12 @@
         return scanKeyHeld;
       }
 
-      function showEntries(entries, styles, anki, dict, popup) {
+      function showEntries(entries, styles, anki, dict, popup, source) {
         applyAnkiConfig(anki);
         applyDictConfig(dict);
         applyPopupConfig(popup);
-        window.dictionaryStyles = styles;
+        window.lookupSource = source || "local";
+        window.dictionaryStyles = styles || {};
         window.__entries = entries;
         window.lookupEntries = undefined;
         window.entryCount = window.__entries.length;
@@ -448,23 +450,27 @@
       }
 
       window.addEventListener("message", (e) => {
+        if (e.source !== window.parent) return;
         const m = e.data;
         if (m?.hoshi === "ack") {
           acked = true;
         } else if (m?.hoshi === "popup-config") {
           applyPopupConfig(m.popup);
         } else if (m?.hoshi === "show") {
-          showEntries(m.entries, m.styles, m.anki, m.dict, m.popup);
+          showEntries(m.entries, m.styles, m.anki, m.dict, m.popup, m.source);
         } else if (m?.hoshi === "search-text") {
           applySearchText(m.text, m.size);
         } else if (m?.hoshi === "redirect-result") {
-          if (m.count) {
-            window.__entries = m.entries;
-            window.dictionaryStyles = m.styles;
-          }
           const reply = pendingReplies[m.id];
           delete pendingReplies[m.id];
-          if (reply) reply.resolve({ count: m.count, entries: m.entries });
+          if (reply) {
+            reply.resolve({
+              count: m.count,
+              entries: m.entries,
+              styles: m.styles,
+              source: m.source,
+            });
+          }
         } else if (
           m?.hoshi === "mine-result" ||
           m?.hoshi === "dupecheck-result" ||

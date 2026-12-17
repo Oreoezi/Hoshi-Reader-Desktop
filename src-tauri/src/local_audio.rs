@@ -47,7 +47,7 @@ fn katakana_to_hiragana(text: &str) -> String {
         .collect()
 }
 
-fn query_param(uri: &str, key: &str) -> Option<String> {
+pub(crate) fn query_param(uri: &str, key: &str) -> Option<String> {
     let query = uri.split_once('?').map(|(_, q)| q)?;
     let prefix = format!("{key}=");
     let value = query

@@ -21,6 +21,7 @@
   let {
     entries,
     styles,
+    source = "local",
     fonts,
     anki,
     dict,
@@ -51,6 +52,7 @@
   }: {
     entries: LookupEntry[];
     styles: Record<string, string>;
+    source?: LookupResponse["source"];
     fonts: FontInfo[];
     anki: PopupAnkiConfig | null;
     dict: DictConfig;
@@ -159,6 +161,7 @@
             count: r.entries.length,
             entries: r.entries,
             styles: r.styles,
+            source: r.source,
           }),
         );
         break;
@@ -236,6 +239,7 @@
       hoshi: "show",
       entries: $state.snapshot(entries),
       styles: $state.snapshot(styles),
+      source,
       anki: anki ? $state.snapshot(anki) : null,
       dict: $state.snapshot(dict),
       popup: popupConfig(),

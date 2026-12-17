@@ -8,11 +8,12 @@ use base64::Engine as _;
 use hoshidicts::{Deinflector, LookupFrequencyOrder, LookupOptions, OwnedLookup, Query};
 use serde::{Deserialize, Serialize};
 use serde_json::json;
-use tauri::http::{Request, Response, header::CONTENT_TYPE};
+use tauri::http::{Response, header::CONTENT_TYPE};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 use crate::hachidori::Hachidori;
 use crate::library::{read_json, write_json};
+use crate::yomitan::Yomitan;
 
 const DICTIONARIES_DIR: &str = "Dictionaries";
 const HACHIDORI_CATEGORIES_FILE: &str = "categories-hachidori.json";
@@ -349,45 +350,45 @@ pub(crate) fn invalidate(state: &State<LookupState>) {
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Trace {
-    name: String,
-    description: String,
+pub(crate) struct Trace {
+    pub(crate) name: String,
+    pub(crate) description: String,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Glossary {
-    dictionary: String,
+pub(crate) struct Glossary {
+    pub(crate) dictionary: String,
     #[serde(rename(deserialize = "glossary"))]
-    content: String,
-    definition_tags: String,
-    term_tags: String,
+    pub(crate) content: String,
+    pub(crate) definition_tags: String,
+    pub(crate) term_tags: String,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct Freq {
-    value: i32,
-    display_value: String,
+pub(crate) struct Freq {
+    pub(crate) value: i32,
+    pub(crate) display_value: String,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct FreqGroup {
-    dictionary: String,
-    frequencies: Vec<Freq>,
+pub(crate) struct FreqGroup {
+    pub(crate) dictionary: String,
+    pub(crate) frequencies: Vec<Freq>,
 }
 
 #[derive(Serialize, PartialEq)]
 #[serde(untagged)]
-enum PitchPosition {
+pub(crate) enum PitchPosition {
     Pattern(String),
     Downstep(i32),
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PitchAccent {
+pub(crate) struct PitchAccent {
     position: PitchPosition,
     nasal: Vec<i32>,
     devoice: Vec<i32>,
@@ -395,32 +396,41 @@ struct PitchAccent {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct PitchGroup {
-    dictionary: String,
-    pitches: Vec<PitchAccent>,
-    transcriptions: Vec<String>,
+pub(crate) struct PitchGroup {
+    pub(crate) dictionary: String,
+    pub(crate) pitches: Vec<PitchAccent>,
+    pub(crate) transcriptions: Vec<String>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct Entry {
-    expression: String,
-    reading: String,
-    matched: String,
-    deinflection_trace: Vec<Trace>,
-    glossaries: Vec<Glossary>,
-    frequencies: Vec<FreqGroup>,
-    pitches: Vec<PitchGroup>,
-    rules: Vec<String>,
+pub(crate) struct Entry {
+    pub(crate) expression: String,
+    pub(crate) reading: String,
+    pub(crate) matched: String,
+    pub(crate) deinflection_trace: Vec<Trace>,
+    pub(crate) glossaries: Vec<Glossary>,
+    pub(crate) frequencies: Vec<FreqGroup>,
+    pub(crate) pitches: Vec<PitchGroup>,
+    pub(crate) rules: Vec<String>,
 }
 
 #[derive(Serialize)]
 pub struct LookupResponse {
-    entries: Vec<Entry>,
-    styles: HashMap<String, String>,
+    pub(crate) entries: Vec<Entry>,
+    pub(crate) styles: HashMap<String, String>,
+    pub(crate) source: LookupSource,
 }
 
-fn pitch_group<'a>(
+#[derive(Serialize, Clone, Copy)]
+#[serde(rename_all = "lowercase")]
+pub enum LookupSource {
+    Local,
+    Hachidori,
+    Yomitan,
+}
+
+pub(crate) fn pitch_group<'a>(
     dictionary: &str,
     pitches: impl IntoIterator<Item = (&'a str, i32, &'a [i32], &'a [i32])>,
     transcriptions: impl IntoIterator<Item = &'a str>,
@@ -612,6 +622,7 @@ fn lookup_hachidori(
     LookupResponse {
         entries: results.into_iter().map(Entry::from).collect(),
         styles: hachidori.styles(),
+        source: LookupSource::Hachidori,
     }
 }
 
@@ -623,29 +634,33 @@ pub enum FrequencySortOrder {
     Disabled,
 }
 
-#[tauri::command(async)]
-pub fn lookup(
+#[tauri::command]
+pub async fn lookup(
     app: AppHandle,
-    state: State<LookupState>,
+    state: State<'_, LookupState>,
+    hachidori: State<'_, Hachidori>,
+    yomitan_state: State<'_, Yomitan>,
     text: String,
     max_results: i32,
     scan_length: usize,
     frequency_sort_order: FrequencySortOrder,
     frequency_sort_dictionary: String,
-) -> LookupResponse {
-    let hachidori: State<Hachidori> = app.state();
+) -> Result<LookupResponse, String> {
     if hachidori.use_hachidori() {
-        return lookup_hachidori(
+        return Ok(lookup_hachidori(
             &hachidori,
             &text,
             max_results,
             scan_length,
             frequency_sort_order,
             &frequency_sort_dictionary,
-        );
+        ));
+    }
+    if yomitan_state.enabled() {
+        return Ok(crate::yomitan::lookup(&yomitan_state, &text, max_results, scan_length).await);
     }
 
-    state.with_engine(&app, |engine| {
+    Ok(state.with_engine(&app, |engine| {
         let styles = engine.styles.clone();
         let mut entries = Vec::new();
         let frequency_order = match frequency_sort_order {
@@ -668,7 +683,11 @@ pub fn lookup(
             .lookup
             .run_with_options(&text, max_results, scan_length, &options)
         else {
-            return LookupResponse { entries, styles };
+            return LookupResponse {
+                entries,
+                styles,
+                source: LookupSource::Local,
+            };
         };
         for result in results.results() {
             let term = result.term();
@@ -693,45 +712,53 @@ pub fn lookup(
                 rules,
             });
         }
-        LookupResponse { entries, styles }
-    })
+        LookupResponse {
+            entries,
+            styles,
+            source: LookupSource::Local,
+        }
+    }))
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KanjiEntry {
     #[serde(rename(deserialize = "dictionary"))]
-    dict_name: String,
-    onyomi: String,
-    kunyomi: String,
+    pub(crate) dict_name: String,
+    pub(crate) onyomi: String,
+    pub(crate) kunyomi: String,
     #[serde(rename(deserialize = "definitions"))]
-    meanings: Vec<String>,
+    pub(crate) meanings: Vec<String>,
 }
 
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct KanjiResponse {
-    character: String,
-    entries: Vec<KanjiEntry>,
+    pub(crate) character: String,
+    pub(crate) entries: Vec<KanjiEntry>,
 }
 
-#[tauri::command(async)]
-pub fn lookup_kanji(
+#[tauri::command]
+pub async fn lookup_kanji(
     app: AppHandle,
-    state: State<LookupState>,
-    hachidori: State<Hachidori>,
+    state: State<'_, LookupState>,
+    hachidori: State<'_, Hachidori>,
+    yomitan_state: State<'_, Yomitan>,
     character: String,
-) -> Option<KanjiResponse> {
+) -> Result<Option<KanjiResponse>, String> {
     if hachidori.use_hachidori() {
         let request =
             json!({ "target": "hoshidicts-offscreen", "type": "hd_kanji", "character": character });
-        return hachidori
+        return Ok(hachidori
             .fetch::<Option<KanjiResponse>>(request, "kanji")
             .flatten()
-            .filter(|kanji| !kanji.entries.is_empty());
+            .filter(|kanji| !kanji.entries.is_empty()));
+    }
+    if yomitan_state.enabled() {
+        return Ok(crate::yomitan::lookup_kanji(&yomitan_state, &character).await);
     }
 
-    state.with_engine(&app, |engine| {
+    Ok(state.with_engine(&app, |engine| {
         let results = engine.lookup.query().run_kanji(&character).ok()?;
         let entries: Vec<KanjiEntry> = results
             .entries()
@@ -747,7 +774,7 @@ pub fn lookup_kanji(
             return None;
         }
         Some(KanjiResponse { character, entries })
-    })
+    }))
 }
 
 fn hachidori_categories(app: &AppHandle) -> HashMap<String, DictionaryCategory> {
@@ -816,7 +843,7 @@ pub(crate) fn media_file(app: &AppHandle, dictionary: &str, path: &str) -> Vec<u
     })
 }
 
-fn media_mime(path: &str) -> &'static str {
+pub(crate) fn media_mime(path: &str) -> &'static str {
     let ext = Path::new(path)
         .extension()
         .and_then(|extension| extension.to_str())
@@ -833,26 +860,39 @@ fn media_mime(path: &str) -> &'static str {
     }
 }
 
-pub fn image_protocol(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
-    let query = request.uri().query().unwrap_or("");
-    let param = |key: &str| {
-        query
-            .split('&')
-            .find_map(|pair| pair.strip_prefix(&format!("{key}=")))
-            .and_then(|value| urlencoding::decode(value).ok())
-            .map(|value| value.into_owned())
-            .unwrap_or_default()
-    };
-    let path = param("path");
-    let bytes = media_file(app, &param("dictionary"), &path);
-    if bytes.is_empty() {
-        return Response::builder().status(404).body(Vec::new()).unwrap();
+pub(crate) async fn media_bytes(
+    app: &AppHandle,
+    dictionary: &str,
+    path: &str,
+    source: &str,
+) -> Option<(Vec<u8>, &'static str)> {
+    if source == "yomitan" {
+        let yomitan_state: State<Yomitan> = app.state();
+        crate::yomitan::media(&yomitan_state, dictionary, path).await
+    } else {
+        let bytes = media_file(app, dictionary, path);
+        (!bytes.is_empty()).then(|| (bytes, media_mime(path)))
     }
-    Response::builder()
-        .header(CONTENT_TYPE, media_mime(&path))
+}
+
+pub async fn image_protocol(app: &AppHandle, uri: &str) -> Response<Vec<u8>> {
+    let path = crate::local_audio::query_param(uri, "path").unwrap_or_default();
+    let dictionary = crate::local_audio::query_param(uri, "dictionary").unwrap_or_default();
+    let source = crate::local_audio::query_param(uri, "source").unwrap_or_default();
+    let Some((bytes, content_type)) = media_bytes(app, &dictionary, &path, &source).await else {
+        return Response::builder().status(404).body(Vec::new()).unwrap();
+    };
+    let mut builder = Response::builder()
+        .header(CONTENT_TYPE, content_type)
         .header("Access-Control-Allow-Origin", "*")
-        .body(bytes)
-        .unwrap()
+        .header("X-Content-Type-Options", "nosniff");
+    if content_type == "image/svg+xml" {
+        builder = builder.header(
+            "Content-Security-Policy",
+            "default-src 'none'; style-src 'unsafe-inline'; sandbox",
+        );
+    }
+    builder.body(bytes).unwrap()
 }
 
 #[derive(Serialize, Default)]
