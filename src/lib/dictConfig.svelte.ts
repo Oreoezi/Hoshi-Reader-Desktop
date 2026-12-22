@@ -23,6 +23,8 @@ export type DictConfig = {
   scanNonJapaneseText: boolean;
   useHachidori: boolean;
   hachidoriAddress: string;
+  useYomitanApi: boolean;
+  yomitanApiUrl: string;
   maxResults: number;
   scanLength: number;
   frequencySortOrder: FrequencySortOrder;
@@ -51,6 +53,8 @@ const defaults: DictConfig = {
   scanNonJapaneseText: true,
   useHachidori: false,
   hachidoriAddress: "127.0.0.1",
+  useYomitanApi: false,
+  yomitanApiUrl: "http://127.0.0.1:19633",
   maxResults: 16,
   scanLength: 16,
   frequencySortOrder: "Auto",
@@ -81,12 +85,20 @@ export function frequencySortDictionary() {
   return dictConfig.useHachidori ? dictConfig.hachidoriFrequencySortDictionary : dictConfig.frequencySortDictionary;
 }
 
+// Call after setYomitan, which decides whether the local dictionaries and which collapsed ones are loaded.
 export async function setHachidori() {
   await invoke("set_hachidori", {
     useHachidori: dictConfig.useHachidori,
     hachidoriAddress: dictConfig.hachidoriAddress,
   });
   await loadCollapsedDictionaries();
+}
+
+export async function setYomitan() {
+  await invoke("set_yomitan", {
+    useYomitanApi: dictConfig.useYomitanApi,
+    yomitanApiUrl: dictConfig.yomitanApiUrl,
+  });
 }
 
 export async function loadCollapsedDictionaries() {
@@ -152,7 +164,7 @@ export async function updateDictionaries(lowRam = false): Promise<DictionaryUpda
 }
 
 export async function autoUpdateDictionaries() {
-  if (!dictConfig.autoUpdateDictionaries || dictConfig.useHachidori || dictionaryUpdate.running) return;
+  if (!dictConfig.autoUpdateDictionaries || dictConfig.useHachidori || dictConfig.useYomitanApi || dictionaryUpdate.running) return;
   const last = dictConfig.lastDictionaryUpdate;
   const elapsed = last === null ? Infinity : (Date.now() - last) / 1000;
   if (elapsed < updateIntervalSeconds[dictConfig.dictionaryUpdateInterval]) return;

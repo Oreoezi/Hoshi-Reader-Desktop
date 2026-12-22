@@ -17,6 +17,7 @@ use tungstenite::{Message, WebSocket};
 
 use crate::Fallible;
 use crate::dict::{self, LookupState};
+use crate::yomitan::Yomitan;
 
 const DEFAULT_PORT: u16 = 8771;
 const ORIGIN: &str = "hoshi://hoshidicts";
@@ -252,6 +253,7 @@ pub fn set_hachidori(
     app: AppHandle,
     state: State<Hachidori>,
     lookup: State<LookupState>,
+    yomitan: State<Yomitan>,
     use_hachidori: bool,
     hachidori_address: String,
 ) {
@@ -261,7 +263,7 @@ pub fn set_hachidori(
         link.close();
     }
 
-    if use_hachidori {
+    if use_hachidori || yomitan.enabled() {
         dict::invalidate(&lookup);
     } else {
         dict::load_engine(&app);

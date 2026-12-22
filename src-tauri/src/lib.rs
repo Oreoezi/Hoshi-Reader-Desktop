@@ -29,6 +29,7 @@ mod updater;
 mod wheel;
 #[cfg(target_os = "macos")]
 mod writing_tools;
+mod yomitan;
 
 use book::OpenBook;
 use dict::LookupState;
@@ -55,6 +56,7 @@ pub fn run() {
         .manage(OpenBook::default())
         .manage(LookupState::default())
         .manage(anki::AnkiState::default())
+        .manage(yomitan::Yomitan::default())
         .register_asynchronous_uri_scheme_protocol("book", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
@@ -76,7 +78,8 @@ pub fn run() {
         .register_asynchronous_uri_scheme_protocol("image", |ctx, request, responder| {
             let app = ctx.app_handle().clone();
             tauri::async_runtime::spawn_blocking(move || {
-                responder.respond(dict::image_protocol(&app, request));
+                let response = dict::image_protocol(&app, request);
+                responder.respond(tauri::async_runtime::block_on(response));
             });
         })
         .register_asynchronous_uri_scheme_protocol("audio", |ctx, request, responder| {
@@ -173,6 +176,8 @@ pub fn run() {
             dict::lookup_kanji,
             dict::list_hachidori_dictionaries,
             hachidori::set_hachidori,
+            yomitan::set_yomitan,
+            dict::list_yomitan_dictionaries,
             dict::import_dictionaries,
             dict::update_dictionaries,
             dict::list_dictionaries,

@@ -31,6 +31,7 @@
   import {
     autoUpdateDictionaries,
     setHachidori,
+    setYomitan,
   } from "./lib/dictConfig.svelte";
   import {
     authors,
@@ -296,7 +297,7 @@
   loadSeries();
   Promise.all([refresh(), loadShelves()]).then(() => migrateShelfOrders(books));
   configureSync().then(() => invoke("gdrive_sync_start"));
-  setHachidori();
+  setYomitan().then(setHachidori);
   autoUpdateDictionaries();
 </script>
 

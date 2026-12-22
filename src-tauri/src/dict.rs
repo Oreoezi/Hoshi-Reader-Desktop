@@ -10,14 +10,13 @@ use serde::{Deserialize, Serialize};
 use serde_json::json;
 use tauri::http::{Request, Response, header::CONTENT_TYPE};
 use tauri::{AppHandle, Emitter, Manager, State};
+use yomitan_api::{Pronunciation, TermDictionaryEntry, TermHeadword};
 
 use crate::hachidori::Hachidori;
 use crate::library::{read_json, write_json};
+use crate::yomitan::{self, Yomitan};
 
 const DICTIONARIES_DIR: &str = "Dictionaries";
-const HACHIDORI_CATEGORIES_FILE: &str = "categories-hachidori.json";
-const COLLAPSED_FILE: &str = "collapsed.json";
-const HACHIDORI_COLLAPSED_FILE: &str = "collapsed-hachidori.json";
 
 #[derive(Serialize, Deserialize, Clone, Copy, PartialEq, Eq, Default)]
 #[serde(rename_all = "lowercase")]
@@ -170,26 +169,24 @@ fn save_config(app: &AppHandle, config: &DictConfig) -> Result<(), String> {
     write_json(&root.join("config.json"), config)
 }
 
-fn collapsed_file(hachidori: &Hachidori) -> &'static str {
-    if hachidori.use_hachidori() {
-        HACHIDORI_COLLAPSED_FILE
+fn source_file(app: &AppHandle, name: &str) -> PathBuf {
+    let source = if app.state::<Yomitan>().enabled() {
+        "-yomitan"
+    } else if app.state::<Hachidori>().use_hachidori() {
+        "-hachidori"
     } else {
-        COLLAPSED_FILE
-    }
+        ""
+    };
+    dictionaries_dir(app).join(format!("{name}{source}.json"))
 }
 
 #[tauri::command]
-pub fn load_collapsed_dictionaries(app: AppHandle, hachidori: State<Hachidori>) -> Vec<String> {
-    read_json::<Vec<String>>(&dictionaries_dir(&app).join(collapsed_file(&hachidori)))
-        .unwrap_or_default()
+pub fn load_collapsed_dictionaries(app: AppHandle) -> Vec<String> {
+    read_json::<Vec<String>>(&source_file(&app, "collapsed")).unwrap_or_default()
 }
 
 #[tauri::command]
-pub fn save_collapsed_dictionaries(
-    app: AppHandle,
-    hachidori: State<Hachidori>,
-    titles: Vec<String>,
-) {
+pub fn save_collapsed_dictionaries(app: AppHandle, titles: Vec<String>) {
     let mut collapsed = Vec::new();
     for title in titles {
         if !collapsed.contains(&title) {
@@ -200,8 +197,7 @@ pub fn save_collapsed_dictionaries(
     if fs::create_dir_all(&root).is_err() {
         return;
     }
-    let path = root.join(collapsed_file(&hachidori));
-    write_json(&path, &collapsed).ok();
+    write_json(&source_file(&app, "collapsed"), &collapsed).ok();
 }
 
 fn update_orders(config: &mut DictConfig) {
@@ -615,6 +611,152 @@ fn lookup_hachidori(
     }
 }
 
+fn yomitan_dictionary(alias: &str, dictionary: &str) -> String {
+    if alias.is_empty() { dictionary } else { alias }.to_string()
+}
+
+fn yomitan_tags(tags: &[yomitan_api::Tag]) -> String {
+    let names: Vec<&str> = tags.iter().map(|tag| tag.name.as_str()).collect();
+    names.join(" ")
+}
+
+fn yomitan_pitches(group: &yomitan_api::TermPronunciationGroup) -> PitchGroup {
+    let mut pitches = Vec::new();
+    let mut transcriptions = Vec::new();
+    for pronunciation in &group.pronunciations {
+        match pronunciation {
+            Pronunciation::PitchAccent {
+                positions,
+                nasal_positions,
+                devoice_positions,
+                ..
+            } => {
+                let (pattern, position) = match positions {
+                    yomitan_api::PitchPosition::Pattern(pattern) => (pattern.as_str(), 0),
+                    yomitan_api::PitchPosition::Downstep(position) => ("", *position),
+                };
+                pitches.push((
+                    pattern,
+                    position,
+                    nasal_positions.as_slice(),
+                    devoice_positions.as_slice(),
+                ));
+            }
+            Pronunciation::PhoneticTranscription { ipa, .. } => transcriptions.push(ipa.as_str()),
+            _ => {}
+        }
+    }
+    let dictionary = yomitan_dictionary(&group.dictionary_alias, &group.dictionary);
+    pitch_group(&dictionary, pitches, transcriptions)
+}
+
+// Yomitan can merge related words into one entry, Hoshi shows each word that matches the text on its own.
+fn yomitan_entries(entry: TermDictionaryEntry) -> Vec<Entry> {
+    let deinflection_trace = || {
+        let candidate = entry.inflection_rule_chain_candidates.first();
+        candidate
+            .iter()
+            .flat_map(|candidate| &candidate.inflection_rules)
+            .map(|rule| Trace {
+                name: rule.name.clone(),
+                description: rule.description.clone(),
+            })
+            .collect()
+    };
+    let to_entry = |(index, headword): (usize, &TermHeadword)| {
+        let index = index as u64;
+        let source = headword.sources.iter().find(|source| source.is_primary)?;
+        let term_tags = yomitan_tags(&headword.tags);
+
+        let mut frequencies: Vec<FreqGroup> = Vec::new();
+        for frequency in &entry.frequencies {
+            if frequency.headword_index != index {
+                continue;
+            }
+            let dictionary = yomitan_dictionary(&frequency.dictionary_alias, &frequency.dictionary);
+            let freq = Freq {
+                value: frequency.frequency.unwrap_or_default() as i32,
+                display_value: frequency.display_value.clone().unwrap_or_default(),
+            };
+            match frequencies
+                .iter_mut()
+                .find(|group| group.dictionary == dictionary)
+            {
+                Some(group) => group.frequencies.push(freq),
+                None => frequencies.push(FreqGroup {
+                    dictionary,
+                    frequencies: vec![freq],
+                }),
+            }
+        }
+
+        Some(Entry {
+            expression: headword.term.clone(),
+            reading: headword.reading.clone(),
+            matched: source.original_text.clone(),
+            deinflection_trace: deinflection_trace(),
+            glossaries: entry
+                .definitions
+                .iter()
+                .filter(|definition| definition.headword_indices.contains(&index))
+                .map(|definition| Glossary {
+                    dictionary: yomitan_dictionary(
+                        &definition.dictionary_alias,
+                        &definition.dictionary,
+                    ),
+                    content: definition.entries.as_str().to_string(),
+                    definition_tags: yomitan_tags(&definition.tags),
+                    term_tags: term_tags.clone(),
+                })
+                .collect(),
+            frequencies,
+            pitches: entry
+                .pronunciations
+                .iter()
+                .filter(|group| group.headword_index == index)
+                .map(yomitan_pitches)
+                .collect(),
+            rules: headword.word_classes.clone(),
+        })
+    };
+    entry
+        .headwords
+        .iter()
+        .enumerate()
+        .filter_map(to_entry)
+        .collect()
+}
+
+async fn lookup_yomitan(
+    yomitan: &Yomitan,
+    text: &str,
+    max_results: i32,
+    scan_length: usize,
+) -> Result<LookupResponse, String> {
+    let client = yomitan.client()?;
+    let text: String = text.chars().take(scan_length).collect();
+    let (response, dictionaries) =
+        tokio::join!(client.term_entries(&text), yomitan.dictionaries(&client));
+    Ok(LookupResponse {
+        entries: response
+            .map_err(yomitan::error_message)?
+            .dictionary_entries
+            .into_iter()
+            .flat_map(yomitan_entries)
+            .take(max_results.max(0) as usize)
+            .collect(),
+        styles: dictionaries
+            .iter()
+            .map(|info| {
+                (
+                    yomitan::dictionary_name(info).to_string(),
+                    info.styles.clone(),
+                )
+            })
+            .collect(),
+    })
+}
+
 #[derive(Deserialize)]
 pub enum FrequencySortOrder {
     Auto,
@@ -623,29 +765,33 @@ pub enum FrequencySortOrder {
     Disabled,
 }
 
-#[tauri::command(async)]
-pub fn lookup(
+#[tauri::command]
+pub async fn lookup(
     app: AppHandle,
-    state: State<LookupState>,
+    state: State<'_, LookupState>,
+    yomitan: State<'_, Yomitan>,
     text: String,
     max_results: i32,
     scan_length: usize,
     frequency_sort_order: FrequencySortOrder,
     frequency_sort_dictionary: String,
-) -> LookupResponse {
+) -> Result<LookupResponse, String> {
+    if yomitan.enabled() {
+        return lookup_yomitan(&yomitan, &text, max_results, scan_length).await;
+    }
     let hachidori: State<Hachidori> = app.state();
     if hachidori.use_hachidori() {
-        return lookup_hachidori(
+        return Ok(lookup_hachidori(
             &hachidori,
             &text,
             max_results,
             scan_length,
             frequency_sort_order,
             &frequency_sort_dictionary,
-        );
+        ));
     }
 
-    state.with_engine(&app, |engine| {
+    Ok(state.with_engine(&app, |engine| {
         let styles = engine.styles.clone();
         let mut entries = Vec::new();
         let frequency_order = match frequency_sort_order {
@@ -694,7 +840,7 @@ pub fn lookup(
             });
         }
         LookupResponse { entries, styles }
-    })
+    }))
 }
 
 #[derive(Serialize, Deserialize)]
@@ -715,23 +861,40 @@ pub struct KanjiResponse {
     entries: Vec<KanjiEntry>,
 }
 
-#[tauri::command(async)]
-pub fn lookup_kanji(
+#[tauri::command]
+pub async fn lookup_kanji(
     app: AppHandle,
-    state: State<LookupState>,
-    hachidori: State<Hachidori>,
+    state: State<'_, LookupState>,
+    hachidori: State<'_, Hachidori>,
+    yomitan: State<'_, Yomitan>,
     character: String,
-) -> Option<KanjiResponse> {
+) -> Result<Option<KanjiResponse>, String> {
+    if yomitan.enabled() {
+        let entries: Vec<KanjiEntry> = yomitan
+            .client()?
+            .kanji_entries(&character)
+            .await
+            .map_err(yomitan::error_message)?
+            .into_iter()
+            .map(|entry| KanjiEntry {
+                dict_name: yomitan_dictionary(&entry.dictionary_alias, &entry.dictionary),
+                onyomi: entry.onyomi.join(" "),
+                kunyomi: entry.kunyomi.join(" "),
+                meanings: entry.definitions,
+            })
+            .collect();
+        return Ok((!entries.is_empty()).then_some(KanjiResponse { character, entries }));
+    }
     if hachidori.use_hachidori() {
         let request =
             json!({ "target": "hoshidicts-offscreen", "type": "hd_kanji", "character": character });
-        return hachidori
+        return Ok(hachidori
             .fetch::<Option<KanjiResponse>>(request, "kanji")
             .flatten()
-            .filter(|kanji| !kanji.entries.is_empty());
+            .filter(|kanji| !kanji.entries.is_empty()));
     }
 
-    state.with_engine(&app, |engine| {
+    Ok(state.with_engine(&app, |engine| {
         let results = engine.lookup.query().run_kanji(&character).ok()?;
         let entries: Vec<KanjiEntry> = results
             .entries()
@@ -747,17 +910,29 @@ pub fn lookup_kanji(
             return None;
         }
         Some(KanjiResponse { character, entries })
-    })
+    }))
 }
 
-fn hachidori_categories(app: &AppHandle) -> HashMap<String, DictionaryCategory> {
-    read_json(&dictionaries_dir(app).join(HACHIDORI_CATEGORIES_FILE)).unwrap_or_default()
+fn source_categories(app: &AppHandle) -> HashMap<String, DictionaryCategory> {
+    read_json(&source_file(app, "categories")).unwrap_or_default()
 }
 
 pub(crate) fn term_dict_categories(app: &AppHandle) -> Vec<(String, DictionaryCategory)> {
+    let yomitan = app.state::<Yomitan>();
+    if yomitan.enabled() {
+        let categories = source_categories(app);
+        return yomitan
+            .term_dictionaries()
+            .into_iter()
+            .map(|title| {
+                let category = categories.get(&title).copied().unwrap_or_default();
+                (title, category)
+            })
+            .collect();
+    }
     let hachidori = app.state::<Hachidori>();
     if hachidori.use_hachidori() {
-        let categories = hachidori_categories(app);
+        let categories = source_categories(app);
         let Some(state) = hachidori.dictionaries() else {
             return Vec::new();
         };
@@ -799,7 +974,11 @@ fn hachidori_media(hachidori: &Hachidori, dictionary: &str, path: &str) -> Optio
     base64::engine::general_purpose::STANDARD.decode(data).ok()
 }
 
-pub(crate) fn media_file(app: &AppHandle, dictionary: &str, path: &str) -> Vec<u8> {
+pub(crate) async fn media_file(app: &AppHandle, dictionary: &str, path: &str) -> Vec<u8> {
+    let yomitan: State<Yomitan> = app.state();
+    if yomitan.enabled() {
+        return yomitan.media(dictionary, path).await.unwrap_or_default();
+    }
     let hachidori: State<Hachidori> = app.state();
     if hachidori.use_hachidori() {
         return hachidori_media(&hachidori, dictionary, path).unwrap_or_default();
@@ -833,7 +1012,7 @@ fn media_mime(path: &str) -> &'static str {
     }
 }
 
-pub fn image_protocol(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
+pub async fn image_protocol(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Vec<u8>> {
     let query = request.uri().query().unwrap_or("");
     let param = |key: &str| {
         query
@@ -844,7 +1023,7 @@ pub fn image_protocol(app: &AppHandle, request: Request<Vec<u8>>) -> Response<Ve
             .unwrap_or_default()
     };
     let path = param("path");
-    let bytes = media_file(app, &param("dictionary"), &path);
+    let bytes = media_file(app, &param("dictionary"), &path).await;
     if bytes.is_empty() {
         return Response::builder().status(404).body(Vec::new()).unwrap();
     }
@@ -1029,7 +1208,7 @@ fn updatable_dictionaries(app: &AppHandle, config: &DictConfig) -> Vec<Updatable
 }
 
 fn rename_collapsed_dictionary(app: &AppHandle, old: &str, new: &str) {
-    let path = dictionaries_dir(app).join(COLLAPSED_FILE);
+    let path = dictionaries_dir(app).join("collapsed.json");
     let Some(mut titles) = read_json::<Vec<String>>(&path) else {
         return;
     };
@@ -1041,7 +1220,7 @@ fn rename_collapsed_dictionary(app: &AppHandle, old: &str, new: &str) {
 }
 
 fn remove_collapsed_dictionary(app: &AppHandle, title: &str) {
-    let path = dictionaries_dir(app).join(COLLAPSED_FILE);
+    let path = dictionaries_dir(app).join("collapsed.json");
     let Some(mut titles) = read_json::<Vec<String>>(&path) else {
         return;
     };
@@ -1311,7 +1490,7 @@ pub fn list_hachidori_dictionaries(
     hachidori: State<Hachidori>,
 ) -> Option<DictionaryLists> {
     let state = hachidori.dictionaries()?;
-    let categories = hachidori_categories(&app);
+    let categories = source_categories(&app);
 
     let list = |count: fn(&HachidoriDictionary) -> u64| {
         state
@@ -1342,6 +1521,44 @@ pub fn list_hachidori_dictionaries(
 }
 
 #[tauri::command]
+pub async fn list_yomitan_dictionaries(
+    app: AppHandle,
+    yomitan: State<'_, Yomitan>,
+) -> Result<DictionaryLists, String> {
+    let dictionaries = yomitan
+        .fetch_dictionaries(&yomitan.client()?)
+        .await
+        .map_err(yomitan::error_message)?;
+    let categories = source_categories(&app);
+
+    let list = |has_entries: fn(&yomitan_api::DictionaryCounts) -> bool| {
+        dictionaries
+            .iter()
+            .filter(|info| has_entries(&info.counts))
+            .enumerate()
+            .map(|(order, info)| {
+                let title = yomitan::dictionary_name(info).to_string();
+                DictionaryInfo {
+                    revision: info.revision.clone(),
+                    file_name: info.title.clone(),
+                    is_enabled: info.options.as_ref().is_some_and(|options| options.enabled),
+                    order: order as i64,
+                    category: categories.get(&title).copied().unwrap_or_default(),
+                    is_updatable: false,
+                    title,
+                }
+            })
+            .collect()
+    };
+    Ok(DictionaryLists {
+        term: list(|counts| counts.terms.total > 0),
+        frequency: list(|counts| counts.term_meta.freq > 0),
+        pitch: list(|counts| counts.term_meta.total > counts.term_meta.freq),
+        kanji: list(|counts| counts.kanji.total > 0),
+    })
+}
+
+#[tauri::command]
 pub fn reorder_dictionaries(
     app: AppHandle,
     state: State<LookupState>,
@@ -1367,8 +1584,8 @@ pub fn set_dictionary_category(
     title: String,
     category: DictionaryCategory,
 ) -> Result<(), String> {
-    if app.state::<Hachidori>().use_hachidori() {
-        let mut categories = hachidori_categories(&app);
+    if app.state::<Hachidori>().use_hachidori() || app.state::<Yomitan>().enabled() {
+        let mut categories = source_categories(&app);
         if category == DictionaryCategory::None {
             categories.remove(&title);
         } else {
@@ -1376,7 +1593,7 @@ pub fn set_dictionary_category(
         }
         let root = dictionaries_dir(&app);
         fs::create_dir_all(&root).map_err(|error| error.to_string())?;
-        return write_json(&root.join(HACHIDORI_CATEGORIES_FILE), &categories);
+        return write_json(&source_file(&app, "categories"), &categories);
     }
     let mut config = load_config(&app);
     if let Some(entry) = config
@@ -1435,5 +1652,53 @@ pub fn delete_dictionary(
             let path = dictionary_path(&app, candidate_kind, &file_name);
             fs::remove_dir_all(path).ok();
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn converts_the_matching_yomitan_headwords() {
+        let entries = yomitan_entries(
+            serde_json::from_value(json!({
+                "headwords": [
+                    { "term": "喰べる", "sources": [{ "isPrimary": false, "originalText": "x" }] },
+                    { "term": "食べる", "reading": "たべる", "wordClasses": ["v1"],
+                      "sources": [{ "isPrimary": true, "originalText": "食べられた" }] }
+                ],
+                "definitions": [
+                    { "headwordIndices": [0], "dictionary": "Other" },
+                    { "headwordIndices": [0, 1], "dictionary": "Title", "dictionaryAlias": "Alias", "entries": ["to eat"] }
+                ],
+                "frequencies": [
+                    { "headwordIndex": 0, "dictionary": "F", "frequency": 1 },
+                    { "headwordIndex": 1, "dictionary": "F", "frequency": 2 },
+                    { "headwordIndex": 1, "dictionary": "F", "frequency": 3, "displayValue": "3㋕" }
+                ],
+                "pronunciations": [{ "headwordIndex": 1, "dictionary": "P", "pronunciations": [
+                    { "type": "pitch-accent", "positions": 2 },
+                    { "type": "pitch-accent", "positions": "LHL" },
+                    { "type": "phonetic-transcription", "ipa": "ta" }
+                ] }],
+                "inflectionRuleChainCandidates": [{ "inflectionRules": [{ "name": "passive" }, { "name": "-た" }] }]
+            }))
+            .unwrap(),
+        );
+        assert_eq!(
+            serde_json::to_value(entries).unwrap(),
+            json!([{
+                "expression": "食べる", "reading": "たべる", "matched": "食べられた", "rules": ["v1"],
+                "deinflectionTrace": [{ "name": "passive", "description": "" }, { "name": "-た", "description": "" }],
+                "glossaries": [{ "dictionary": "Alias", "content": "[\"to eat\"]", "definitionTags": "", "termTags": "" }],
+                "frequencies": [{ "dictionary": "F", "frequencies": [
+                    { "value": 2, "displayValue": "" }, { "value": 3, "displayValue": "3㋕" }
+                ] }],
+                "pitches": [{ "dictionary": "P", "transcriptions": ["ta"], "pitches": [
+                    { "position": 2, "nasal": [], "devoice": [] }, { "position": "LHL", "nasal": [], "devoice": [] }
+                ] }]
+            }])
+        );
     }
 }

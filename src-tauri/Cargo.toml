@@ -38,6 +38,7 @@ image = { version = "0.25", default-features = false, features = ["jpeg", "png"]
 hoshidicts = { git = "https://github.com/Manhhao/hoshidicts-rs.git", branch = "main" }
 mp3lame-encoder = "0.3.0"
 unicode-normalization = "0.1"
+yomitan-api = "0.3"
 chrono = { version = "0.4", default-features = false, features = ["clock"] }
 tokio = { version = "1", features = ["sync", "time", "macros", "fs", "io-util"] }
 tokio-util = { version = "0.7", features = ["io"] }

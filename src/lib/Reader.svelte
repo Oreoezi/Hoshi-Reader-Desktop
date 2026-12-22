@@ -55,6 +55,7 @@
   import { sasayakiConfig } from "./sasayakiConfig.svelte";
   import { SasayakiPlayer } from "./sasayakiPlayer.svelte";
   import MatchDialog from "./MatchDialog.svelte";
+  import Toast from "./Toast.svelte";
   import { dictConfig, frequencySortDictionary } from "./dictConfig.svelte";
   import { hotkeyConfig, keyboardHotkey, readerHotkeys } from "./hotkeyConfig.svelte";
   import { statsConfig } from "./statsConfig.svelte";
@@ -507,6 +508,7 @@
   };
 
   let marker = $state<{ x: number; y: number; inset: number } | null>(null);
+  let toast = $state<ReturnType<typeof Toast>>();
   let lookupSeq = 0;
   let popups = $state<PopupInstance[]>([]);
   let popupViews = $state<Popup[]>([]);
@@ -684,11 +686,17 @@
       scanLength: dictConfig.scanLength,
       frequencySortOrder: dictConfig.frequencySortOrder,
       frequencySortDictionary: frequencySortDictionary(),
+    }).catch((error) => {
+      toast?.show(String(error), "error");
+      return { entries: [], styles: {} };
     });
   }
 
   function redirectKanji(character: string): Promise<KanjiResponse | null> {
-    return invoke<KanjiResponse | null>("lookup_kanji", { character });
+    return invoke<KanjiResponse | null>("lookup_kanji", { character }).catch((error) => {
+      toast?.show(String(error), "error");
+      return null;
+    });
   }
 
   function mineEntry(content: MineContent, popup: PopupInstance): Promise<boolean> {
@@ -2653,4 +2661,5 @@
     </aside>
   {/each}
   <MatchDialog bind:this={matchDialog} {onMatched} />
+  <Toast bind:this={toast} />
 </div>

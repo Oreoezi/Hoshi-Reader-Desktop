@@ -1472,6 +1472,7 @@ dependencies = [
  "windows",
  "windows-native-keyring-store",
  "windows-sys 0.61.2",
+ "yomitan-api",
  "zip",
 ]
 
@@ -5432,6 +5433,19 @@ dependencies = [
  "quote",
  "syn 3.0.10",
  "synstructure",
+]
+
+[[package]]
+name = "yomitan-api"
+version = "0.3.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "80f749d7affa1c1f75330692cc2a4a5b2885758569651737167bbe9122be1402"
+dependencies = [
+ "base64 0.23.1",
+ "reqwest",
+ "serde",
+ "serde_json",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

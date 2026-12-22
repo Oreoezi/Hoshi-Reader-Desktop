@@ -1111,7 +1111,7 @@ pub async fn anki_mine(
             if !fields.values().any(|value| value.contains(&media.filename)) {
                 continue;
             }
-            let bytes = dict::media_file(&app, &media.dictionary, &media.path);
+            let bytes = dict::media_file(&app, &media.dictionary, &media.path).await;
             let ext = media
                 .filename
                 .rsplit_once('.')

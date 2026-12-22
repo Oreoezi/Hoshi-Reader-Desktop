@@ -52,6 +52,7 @@
     saveCollapsedDictionaries,
     saveDictConfig,
     setHachidori,
+    setYomitan,
     updateDictionaries,
     type CollapseMode,
   } from "./dictConfig.svelte";
@@ -340,10 +341,16 @@
   let downloadingStrokeOrderFont = $state(false);
   let hachidoriDictionaries = $state<DictionaryLists | null>(null);
   let connectingHachidori = $state(false);
+  let yomitanDictionaries = $state<DictionaryLists | null>(null);
+  let connectingYomitan = $state(false);
+  let yomitanError = $state("");
+  const noDictionaries: DictionaryLists = { term: [], frequency: [], pitch: [], kanji: [] };
   const shownDictionaries = $derived(
-    dictConfig.useHachidori
-      ? (hachidoriDictionaries ?? { term: [], frequency: [], pitch: [], kanji: [] })
-      : dictionaries,
+    dictConfig.useYomitanApi
+      ? (yomitanDictionaries ?? noDictionaries)
+      : dictConfig.useHachidori
+        ? (hachidoriDictionaries ?? noDictionaries)
+        : dictionaries,
   );
   const termTitles = $derived(shownDictionaries.term.map((dict) => dict.title));
   const frequencyTitles = $derived(
@@ -355,6 +362,7 @@
 
   $effect(() => {
     if (tab && dictConfig.useHachidori) refreshHachidori();
+    if (tab && dictConfig.useYomitanApi) refreshYomitan();
   });
 
   $effect(() => {
@@ -408,10 +416,28 @@
     connectingHachidori = false;
   }
 
-  async function changeUseHachidori() {
+  async function refreshYomitan() {
+    connectingYomitan = true;
+    yomitanError = "";
+    try {
+      yomitanDictionaries = await invoke("list_yomitan_dictionaries");
+    } catch (error) {
+      yomitanDictionaries = null;
+      yomitanError = String(error);
+    }
+    connectingYomitan = false;
+  }
+
+  async function changeSource() {
     saveDictConfig();
+    await setYomitan();
     await setHachidori();
     if (ankiReachable) await refreshAnkiData();
+  }
+
+  async function connectYomitan() {
+    await setYomitan();
+    await refreshYomitan();
   }
 
   async function connectHachidori() {
@@ -992,7 +1018,7 @@
           <div class="card-body gap-4">
             <div class="flex items-center justify-between">
               <h2 class="card-title text-base">Dictionaries</h2>
-              {#if !dictConfig.useHachidori}
+              {#if !dictConfig.useHachidori && !dictConfig.useYomitanApi}
                 <button
                   class="btn btn-neutral btn-sm btn-square"
                   onclick={importZip}
@@ -1015,7 +1041,10 @@
                 type="checkbox"
                 class="toggle toggle-primary toggle-sm"
                 bind:checked={dictConfig.useHachidori}
-                onchange={changeUseHachidori}
+                onchange={() => {
+                  dictConfig.useYomitanApi = false;
+                  changeSource();
+                }}
               />
             </div>
             {#if dictConfig.useHachidori}
@@ -1039,6 +1068,51 @@
                     Connect
                   </button>
                 </div>
+              </div>
+            {/if}
+
+            <div class="flex items-center justify-between gap-4">
+              <span class="text-sm">
+                Use
+                <button
+                  class="link"
+                  onclick={() => invoke("open_external", { url: "https://github.com/yomidevs/yomitan-api" })}
+                >Yomitan API</button>
+              </span>
+              <input
+                type="checkbox"
+                class="toggle toggle-primary toggle-sm"
+                bind:checked={dictConfig.useYomitanApi}
+                onchange={() => {
+                  dictConfig.useHachidori = false;
+                  changeSource();
+                }}
+              />
+            </div>
+            {#if dictConfig.useYomitanApi}
+              <div class="grid gap-1.5">
+                <div class="flex items-center justify-between gap-3">
+                  <label class="text-sm font-medium" for="yomitan-api-url">Address</label>
+                  <span class="text-xs text-base-content/60">
+                    {connectingYomitan ? "Connecting" : yomitanDictionaries ? "Connected" : "Not connected"}
+                  </span>
+                </div>
+                <div class="join w-full">
+                  <input
+                    id="yomitan-api-url"
+                    type="text"
+                    class="input join-item w-full"
+                    placeholder="http://127.0.0.1:19633"
+                    bind:value={dictConfig.yomitanApiUrl}
+                    onchange={saveDictConfig}
+                  />
+                  <button class="btn join-item" onclick={connectYomitan} disabled={connectingYomitan}>
+                    Connect
+                  </button>
+                </div>
+                {#if yomitanError}
+                  <p class="text-xs text-error">{yomitanError}</p>
+                {/if}
               </div>
             {/if}
 
@@ -1070,7 +1144,7 @@
 
             {#if visible.length === 0}
               <div class="h-10 rounded-box border border-base-300"></div>
-            {:else if dictConfig.useHachidori}
+            {:else if dictConfig.useHachidori || dictConfig.useYomitanApi}
               <ul class="list rounded-box border border-base-300 text-base-content/50">
                 {#each visible as dict (dict.fileName)}
                   <li class="list-row items-center">
@@ -1137,7 +1211,7 @@
           </div>
         </div>
 
-        {#if updatableTitles.length > 0 && !dictConfig.useHachidori}
+        {#if updatableTitles.length > 0 && !dictConfig.useHachidori && !dictConfig.useYomitanApi}
           <SettingsSection title="Updates">
             <SettingToggle
               label="Update Automatically"
@@ -1199,6 +1273,7 @@
             <select
               class="select select-sm w-36"
               bind:value={dictConfig.frequencySortOrder}
+              disabled={dictConfig.useYomitanApi}
               onchange={changeFrequencySortOrder}
             >
               {#each ["Auto", "Ascending", "Descending", "Disabled"] as order (order)}
@@ -1206,7 +1281,7 @@
               {/each}
             </select>
           </SettingRow>
-          {#if usesFrequencyDictionary && frequencyTitles.length > 0}
+          {#if usesFrequencyDictionary && !dictConfig.useYomitanApi && frequencyTitles.length > 0}
             <SettingRow label="Frequency Dictionary">
               <select
                 class="select select-sm max-w-64"

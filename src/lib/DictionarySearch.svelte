@@ -3,6 +3,7 @@
   import { ClipboardPaste, Search } from "@lucide/svelte";
   import Popup from "./Popup.svelte";
   import PageHeader from "./PageHeader.svelte";
+  import Toast from "./Toast.svelte";
   import { dictConfig, frequencySortDictionary, saveDictConfig } from "./dictConfig.svelte";
   import { hotkeyConfig, keyboardHotkey, readerHotkeys } from "./hotkeyConfig.svelte";
   import { convertToKana, convertToKanaIME } from "./kana";
@@ -41,6 +42,7 @@
   let paneEl = $state<HTMLDivElement | null>(null);
   let paneView = $state<Popup>();
   let popupViews = $state<Popup[]>([]);
+  let toast = $state<ReturnType<typeof Toast>>();
   let lookupSeq = 0;
   const hider = cursorExitHider(closePopups);
 
@@ -51,6 +53,9 @@
       scanLength: dictConfig.scanLength,
       frequencySortOrder: dictConfig.frequencySortOrder,
       frequencySortDictionary: frequencySortDictionary(),
+    }).catch((error) => {
+      toast?.show(String(error), "error");
+      return { entries: [], styles: {} };
     });
   }
 
@@ -108,7 +113,10 @@
   }
 
   function redirectKanji(character: string): Promise<KanjiResponse | null> {
-    return invoke<KanjiResponse | null>("lookup_kanji", { character });
+    return invoke<KanjiResponse | null>("lookup_kanji", { character }).catch((error) => {
+      toast?.show(String(error), "error");
+      return null;
+    });
   }
 
   async function openPopup(
@@ -342,3 +350,5 @@
     onShowNotes={showNotes}
   />
 {/each}
+
+<Toast bind:this={toast} />
